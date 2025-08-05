@@ -65,6 +65,8 @@ func (p *Parser) parseFunctionParameters() []*ast.Identifier {
 		ident.DefinedType = p.parseType()
 	}
 
+	// TODO: Check why this code doesn't work
+
 	// if p.peekTokenIs(token.ASSIGN) && !ident.DefinedType.Is(types.TSharkOptional{}) {
 	// 	p.errors = append(p.errors, newSharkError(exception.SharkErrorTypeSyntax, p.curToken.Literal,
 	// 		"Default values are only allowed for optional types",

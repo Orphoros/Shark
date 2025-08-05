@@ -31,7 +31,7 @@ func RegisterLogger(level string) {
 		Writer: &log.ConsoleWriter{
 			ColorOutput:    true,
 			QuoteString:    true,
-			EndWithMessage: true,
+			EndWithMessage: false,
 		},
 	}
 

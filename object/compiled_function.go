@@ -29,6 +29,9 @@ func (cf *CompiledFunction) GobEncode() ([]byte, error) {
 	if err := encoder.Encode(cf.Instructions); err != nil {
 		return nil, err
 	}
+	if err := encoder.Encode(&cf.NumDefaults); err != nil {
+		return nil, err
+	}
 	return w.Bytes(), nil
 }
 
@@ -42,6 +45,9 @@ func (cf *CompiledFunction) GobDecode(buf []byte) error {
 		return err
 	}
 	if err := decoder.Decode(&cf.Instructions); err != nil {
+		return err
+	}
+	if err := decoder.Decode(&cf.NumDefaults); err != nil {
 		return err
 	}
 	return nil
