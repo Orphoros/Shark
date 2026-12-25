@@ -153,6 +153,11 @@ func (p *Parser) parseType() types.ISharkType {
 			ReturnT:  returnType,
 			ArgsList: argTypeList,
 		}
+	case token.IDENT:
+		// This could be a custom type
+		sharkType = types.TSharkCustom{
+			Name: p.curToken.Literal,
+		}
 	default:
 		p.errors = append(p.errors, newSharkError(exception.SharkErrorTypeNotFound, p.curToken.Literal,
 			"Did you mean 'i64' or 'string'?",

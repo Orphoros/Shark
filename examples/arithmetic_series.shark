@@ -16,3 +16,16 @@ let d = 7;
 let n = 1500;
 
 puts(sumOfAP(a, d, n));
+
+// -----
+
+type myType i64;
+
+let mut x: myType = myType(5);
+let mut y: myType = myType(10);
+
+x = x + y;
+
+puts(x);
+
+puts("x is of type '" + typeof(x) + "'.")

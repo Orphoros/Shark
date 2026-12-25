@@ -895,14 +895,14 @@ func TestBuiltinFunctions(t *testing.T) {
 
 	t.Run("should evaluate type builtin functions", func(t *testing.T) {
 		tests := []vmTestCase{
-			{`type(1)`, "i64"},
-			{`type("hello")`, "string"},
-			{`type([1, 2, 3])`, "array<i64>"},
-			{`type((1, true, "a"))`, "tuple<i64,bool,string>"},
-			{`type({1: 1})`, "hashmap<i64,i64>"},
-			{`type(puts)`, "func<(...any)->null>"},
-			{`type(type)`, "func<(any)->string>"},
-			{`type(type(1))`, "string"},
+			{`typeof(1)`, "i64"},
+			{`typeof("hello")`, "string"},
+			{`typeof([1, 2, 3])`, "array<i64>"},
+			{`typeof((1, true, "a"))`, "tuple<i64,bool,string>"},
+			{`typeof({1: 1})`, "hashmap<i64,i64>"},
+			{`typeof(puts)`, "func<(...any)->null>"},
+			{`typeof(typeof)`, "func<(any)->string>"},
+			{`typeof(typeof(1))`, "string"},
 		}
 
 		runVmTests(t, tests)

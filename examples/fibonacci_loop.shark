@@ -21,3 +21,14 @@ let fibonacci = (number = 35) => {
 };
 
 puts(fibonacci());
+
+// type myType i64;
+
+// let mut x: myType = myType(5);
+// let mut y: myType = myType(10);
+
+// x = x + y;
+
+// puts(x);
+
+// puts("x is of type '" + typeof(x) + "'.")

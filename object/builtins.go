@@ -71,7 +71,7 @@ var Builtins = []struct {
 			FuncType: types.TSharkFuncType{ArgsList: []types.ISharkType{types.TSharkArray{Collection: types.TSharkVariadic{}}, types.TSharkVariadic{}}, ReturnT: types.TSharkArray{Collection: types.TSharkVariadic{}}},
 		},
 	},
-	{"type",
+	{"typeof",
 		&Builtin{
 			Fn:       ObjType,
 			CanCache: true,

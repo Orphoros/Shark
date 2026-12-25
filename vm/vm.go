@@ -430,14 +430,14 @@ func (vm *VM) executeBinaryOperation(op code.Opcode) *exception.SharkError {
 			vm.push(&object.Int64{Value: result})
 			return nil
 		default:
-			return newSharkError(exception.SharkErrorMismatchedTypes, "Integer", right.Type().SharkTypeString())
+			return newSharkError(exception.SharkErrorMismatchedTypes, "i64", right.Type().SharkTypeString())
 		}
 	case *object.String:
 		switch rightValue := right.(type) {
 		case *object.String:
 			return vm.executeBinaryStringOperation(op, leftValue, rightValue)
 		default:
-			return newSharkError(exception.SharkErrorMismatchedTypes, "String", right.Type().SharkTypeString())
+			return newSharkError(exception.SharkErrorMismatchedTypes, "string", right.Type().SharkTypeString())
 		}
 	default:
 		return newSharkError(exception.SharkErrorUnknownType, left.Type().SharkTypeString())

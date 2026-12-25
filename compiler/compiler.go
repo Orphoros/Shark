@@ -19,6 +19,7 @@ type Compiler struct {
 	scopes           []CompilationScope
 	constants        []object.Object
 	scopeIndex       int
+	customTypes      map[string]types.TSharkCustom
 }
 
 type EmittedInstruction struct {
@@ -60,6 +61,7 @@ func New(upToPos ...token.Position) *Compiler {
 		symbolTable:      SymbolTable,
 		upToPos:          pos,
 		lastCompiledType: types.TSharkNull{},
+		customTypes:      make(map[string]types.TSharkCustom),
 	}
 }
 
@@ -264,10 +266,11 @@ func (c *Compiler) Compile(node ast.Node) (*exception.SharkError, bool) {
 					return err, stopped
 				}
 			}
-			if !symbolLeft.ObjType.Is(c.lastCompiledType) && !symbolLeft.VariadicType {
+			resolvedSymbolType := c.resolveType(symbolLeft.ObjType)
+			if resolvedSymbolType != nil && !resolvedSymbolType.Is(c.lastCompiledType) && !symbolLeft.VariadicType {
 				return newSharkError(exception.SharkErrorTypeMismatch, c.lastCompiledType.SharkTypeString(),
 					"Declare the variable with 'var' keyword instead",
-					exception.NewSharkErrorCause(fmt.Sprintf("Cannot assign type '%s' to type '%s'", c.lastCompiledType.SharkTypeString(), symbolLeft.ObjType.SharkTypeString()), node.Token.Pos),
+					exception.NewSharkErrorCause(fmt.Sprintf("Cannot assign type '%s' to type '%s'", c.lastCompiledType.SharkTypeString(), resolvedSymbolType.SharkTypeString()), node.Token.Pos),
 				), false
 			}
 			c.emit(c.lastCompiledType, localitySet, index)
@@ -452,7 +455,8 @@ func (c *Compiler) Compile(node ast.Node) (*exception.SharkError, bool) {
 		}
 		statementType := c.lastCompiledType
 		// check if node type is the same as the given type
-		if node.Name.DefinedType != nil {
+		resolvedType := c.resolveType(node.Name.DefinedType)
+		if resolvedType != nil && !resolvedType.Is(c.lastCompiledType) {
 			if !node.Name.DefinedType.Is(c.lastCompiledType) {
 				return newSharkError(exception.SharkErrorTypeMismatch, c.lastCompiledType.SharkTypeString(),
 					"Check the type of the value",
@@ -648,10 +652,11 @@ func (c *Compiler) Compile(node ast.Node) (*exception.SharkError, bool) {
 				if paramType == nil {
 					paramType = types.TSharkOptional{Type: c.lastCompiledType}
 				}
-				if !paramType.Is(c.lastCompiledType) {
+				resolvedParamType := c.resolveType(paramType)
+				if resolvedParamType != nil && !resolvedParamType.Is(c.lastCompiledType) {
 					return newSharkError(exception.SharkErrorTypeMismatch, c.lastCompiledType.SharkTypeString(),
 						"Check the type of the default value",
-						exception.NewSharkErrorCause(fmt.Sprintf("Cannot assign type '%s' to type '%s'", c.lastCompiledType.SharkTypeString(), paramType.SharkTypeString()), node.Token.Pos),
+						exception.NewSharkErrorCause(fmt.Sprintf("Cannot assign type '%s' to type '%s'", c.lastCompiledType.SharkTypeString(), resolvedParamType.SharkTypeString()), node.Token.Pos),
 					), false
 				}
 				symbol := c.symbolTable.Define(param.Value, param.Mutable, param.IsVariadic, paramType, &param.Token.Pos)
@@ -727,7 +732,40 @@ func (c *Compiler) Compile(node ast.Node) (*exception.SharkError, bool) {
 		}
 
 		c.emit(c.lastCompiledType, code.OpReturnValue)
+	case *ast.TypeDefinition:
+		c.registerCustomType(node.Name, node.BaseType)
 	case *ast.CallExpression:
+		if ident, ok := node.Function.(*ast.Identifier); ok {
+			if customType, ok := c.lookupCustomType(ident.Value); ok {
+				// This is a type cast to a custom type
+				if len(node.Arguments) != 1 {
+					return newSharkError(exception.SharkErrorArgumentCount, nil,
+						"Type casting requires exactly one argument",
+						exception.NewSharkErrorCause(fmt.Sprintf("Expected 1 argument for type cast, but got %d", len(node.Arguments)), node.Token.Pos),
+					), false
+				}
+
+				// Compile the value to be cast
+				if err, stopped := c.Compile(node.Arguments[0]); err != nil || stopped {
+					return err, stopped
+				}
+
+				// Check if the value's type is compatible with the custom type's enclosed type
+				valueType := c.lastCompiledType
+				if !customType.Enclosed.Is(valueType) {
+					return newSharkError(exception.SharkErrorTypeMismatch, valueType.SharkTypeString(),
+						"The value cannot be cast to this custom type",
+						exception.NewSharkErrorCause(fmt.Sprintf("Cannot cast type '%s' to '%s' which has base type '%s'",
+							valueType.SharkTypeString(), customType.Name, customType.Enclosed.SharkTypeString()), node.Token.Pos),
+					), false
+				}
+
+				// Update the last compiled type to the custom type
+				c.lastCompiledType = customType
+				return nil, false
+			}
+		}
+
 		if err, stopped := c.Compile(node.Function); err != nil || stopped {
 			return err, stopped
 		}
@@ -764,10 +802,11 @@ func (c *Compiler) Compile(node ast.Node) (*exception.SharkError, bool) {
 			if len(funcType.(types.TSharkFuncType).ArgsList) == 1 && funcType.(types.TSharkFuncType).ArgsList[0].Is(types.TSharkSpread{}) {
 				i = 0
 			}
-			if !funcType.(types.TSharkFuncType).ArgsList[i].Is(c.lastCompiledType) {
+			argType := funcType.(types.TSharkFuncType).ArgsList[i]
+			if !argType.Is(c.lastCompiledType) {
 				return newSharkError(exception.SharkErrorTypeMismatch, c.lastCompiledType.SharkTypeString(),
 					"Check the type of the argument",
-					exception.NewSharkErrorCause(fmt.Sprintf("Expected type '%s' for argument %d, but got type '%s'.", funcType.(types.TSharkFuncType).ArgsList[i].SharkTypeString(), i+1, c.lastCompiledType.SharkTypeString()), node.Token.Pos),
+					exception.NewSharkErrorCause(fmt.Sprintf("Expected type '%s' for argument %d, but got type '%s'.", argType.SharkTypeString(), i+1, c.lastCompiledType.SharkTypeString()), node.Token.Pos),
 				), false
 			}
 		}
@@ -905,6 +944,32 @@ func (c *Compiler) loadSymbol(s Symbol) {
 	case FunctionScope:
 		c.emit(s.ObjType, code.OpCurrentClosure)
 	}
+}
+
+func (c *Compiler) registerCustomType(name string, baseType types.ISharkType) {
+	c.customTypes[name] = types.TSharkCustom{
+		Name:     name,
+		Enclosed: baseType,
+	}
+}
+
+func (c *Compiler) lookupCustomType(name string) (types.TSharkCustom, bool) {
+	customType, ok := c.customTypes[name]
+	return customType, ok
+}
+
+func (c *Compiler) resolveType(sharkType types.ISharkType) types.ISharkType {
+	if customType, ok := sharkType.(types.TSharkCustom); ok {
+		if resolvedType, ok := c.lookupCustomType(customType.Name); ok {
+			return resolvedType
+		}
+		// Handle error: custom type not found
+		// return newSharkError(exception.SharkErrorTypeNotFound, customType.Name,
+		// 	"Make sure the type is defined before using it",
+		// 	exception.NewSharkErrorCause(fmt.Sprintf("Custom type '%s' is not defined", customType.Name), token.Position{}),
+		// ), false
+	}
+	return sharkType
 }
 
 func newSharkError(code exception.SharkErrorCode, param interface{}, helpMsg string, cause ...exception.SharkErrorCause) *exception.SharkError {
