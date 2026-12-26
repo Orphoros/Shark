@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"shark/ast"
 	"shark/code"
+	"shark/exception"
 	"shark/lexer"
 	"shark/object"
 	"shark/parser"
@@ -1608,6 +1609,112 @@ func TestClosures(t *testing.T) {
 
 		runCompilerTests(t, tests)
 	})
+}
+
+func TestRegressionCompilerInstructions(t *testing.T) {
+	tests := []struct {
+		name, input  string
+		constants    []interface{}
+		instructions []code.Instructions
+	}{
+		{"mixed constant types", `1; "1"; 1; "1";`, []interface{}{1, "1"}, []code.Instructions{code.Make(code.OpConstant, 0), code.Make(code.OpPop), code.Make(code.OpConstant, 1), code.Make(code.OpPop), code.Make(code.OpConstant, 0), code.Make(code.OpPop), code.Make(code.OpConstant, 1), code.Make(code.OpPop)}},
+		{"empty array", `[]`, nil, []code.Instructions{code.Make(code.OpArray, 0), code.Make(code.OpPop)}},
+		{"empty hash", `{}`, nil, []code.Instructions{code.Make(code.OpHash, 0), code.Make(code.OpPop)}},
+		{"multiply assign precedence", `let mut x = 2; x *= 3 + 4;`, []interface{}{2, 3, 4}, []code.Instructions{code.Make(code.OpConstant, 0), code.Make(code.OpSetGlobal, 0), code.Make(code.OpGetGlobal, 0), code.Make(code.OpConstant, 1), code.Make(code.OpConstant, 2), code.Make(code.OpAdd), code.Make(code.OpMul), code.Make(code.OpSetGlobal, 0), code.Make(code.OpGetGlobal, 0), code.Make(code.OpPop)}},
+		{"nested collection indexing", `[[1]][0][0]`, []interface{}{1, 0}, []code.Instructions{code.Make(code.OpConstant, 0), code.Make(code.OpArray, 1), code.Make(code.OpArray, 1), code.Make(code.OpConstant, 1), code.Make(code.OpIndex), code.Make(code.OpConstant, 1), code.Make(code.OpIndex), code.Make(code.OpPop)}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := parser.New(lexer.New(&tt.input))
+			prog := p.ParseProgram()
+			if len(p.Errors()) != 0 {
+				t.Fatalf("parser errors: %+v", p.Errors())
+			}
+			c := New()
+			if err, stopped := c.Compile(prog); err != nil || stopped {
+				t.Fatalf("compile error=%+v stopped=%v", err, stopped)
+			}
+			bc := c.Bytecode()
+			if err := testInstructions(tt.instructions, bc.Instructions); err != nil {
+				t.Error(err)
+			}
+			if err := testConstants(t, tt.constants, bc.Constants); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+}
+
+func TestRegressionCompilerDiagnostics(t *testing.T) {
+	tests := []struct {
+		name, input string
+		code        exception.SharkErrorCode
+	}{
+		{"unknown identifier", "missingName + 1", exception.SharkErrorIdentifierNotFound},
+		{"unknown assignment", "missingName = 1", exception.SharkErrorIdentifierNotFound},
+		{"duplicate binding", "let a = 1; let a = 2;", exception.SharkErrorDuplicateIdentifier},
+		{"immutable assignment", "let a = 1; a = 2;", exception.SharkErrorImmutableValue},
+		{"immutable postfix", "let a = 1; a++;", exception.SharkErrorImmutableValue},
+		{"immutable prefix", "let a = 1; --a;", exception.SharkErrorImmutableValue},
+		{"immutable index", "let a = [1]; a[0] = 2;", exception.SharkErrorImmutableValue},
+		{"top level return", "return 1;", exception.SharkErrorTopLeverReturn},
+		{"typed initializer", `let a: i64 = "x";`, exception.SharkErrorTypeMismatch},
+		{"typed reassignment", `let mut a: i64 = 1; a = "x";`, exception.SharkErrorTypeMismatch},
+		{"call nonfunction", "let a = 1; a();", exception.SharkErrorNotCallable},
+		{"too few args", "let f = (a: i64) => { a; }; f();", exception.SharkErrorArgumentCount},
+		{"too many args", "let f = (a: i64) => { a; }; f(1, 2);", exception.SharkErrorArgumentCount},
+		{"wrong arg type", `let f = (a: i64) => { a; }; f("x");`, exception.SharkErrorTypeMismatch},
+		{"tuple deconstruct non tuple", "let (a, b) = 1;", exception.SharkErrorTypeMismatch},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("compiler panicked: %v", r)
+				}
+			}()
+			p := parser.New(lexer.New(&tt.input))
+			prog := p.ParseProgram()
+			if len(p.Errors()) != 0 {
+				t.Fatalf("expected parser success, got %+v", p.Errors())
+			}
+			err, _ := New().Compile(prog)
+			if err == nil {
+				t.Fatalf("expected compiler error %v", tt.code)
+			}
+			if err.ErrCode != tt.code {
+				t.Errorf("error code=%v want=%v; error=%+v", err.ErrCode, tt.code, err)
+			}
+		})
+	}
+}
+
+func TestRegressionCompilerRejectsInvalidContracts(t *testing.T) {
+	tests := []struct{ name, input string }{
+		{"tuple too many bindings", "let (a, b, c) = (1, 2);"},
+		{"tuple too few bindings", "let (a, b) = (1, 2, 3);"},
+		{"tuple identifier too many bindings", "let pair = (1, 2); let (a, b, c) = pair;"},
+		{"wrong implicit return type", `let f = (): i64 => { "bad"; };`},
+		{"wrong explicit return type", `let f = (): i64 => { return "bad"; };`},
+		{"duplicate parameter", "let f = (a: i64, a: i64) => { a; };"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("compiler panicked instead of rejecting %q: %v", tt.input, r)
+				}
+			}()
+			p := parser.New(lexer.New(&tt.input))
+			prog := p.ParseProgram()
+			if len(p.Errors()) != 0 {
+				return
+			}
+			if err, _ := New().Compile(prog); err == nil {
+				t.Errorf("compiler accepted invalid contract %q", tt.input)
+			}
+		})
+	}
 }
 
 func TestRecursiveFunctions(t *testing.T) {

@@ -3,7 +3,11 @@ package vm
 import (
 	"fmt"
 	"shark/ast"
+	"shark/bytecode"
+	"shark/code"
 	"shark/compiler"
+	"shark/config"
+	"shark/exception"
 	"shark/lexer"
 	"shark/object"
 	"shark/parser"
@@ -1283,6 +1287,250 @@ func testBooleanObject(expected bool, actual object.Object) error {
 	}
 
 	return nil
+}
+
+func regressionCompileVM(t *testing.T, input string) *VM {
+	t.Helper()
+	p := parser.New(lexer.New(&input))
+	prog := p.ParseProgram()
+	if len(p.Errors()) != 0 {
+		t.Fatalf("parser diagnostics for %q: %+v", input, p.Errors())
+	}
+	c := compiler.New()
+	if err, stopped := c.Compile(prog); err != nil || stopped {
+		t.Fatalf("compile %q: %+v, stopped=%v", input, err, stopped)
+	}
+	return NewDefault(c.Bytecode())
+}
+
+func TestRegressionVMPrograms(t *testing.T) {
+	tests := []struct {
+		name, input string
+		want        interface{}
+	}{
+		{"negative integer division", "-7 / 3", -2}, {"power zero", "9 ** 0", 1},
+		{"power integer precision", "3 ** 20", 3486784401},
+		{"compound assignment order", "let mut n = 2; n *= 3 + 4; n;", 14},
+		{"postfix and prefix", "let mut n = 4; let a = n++; let b = ++n; a * 100 + b * 10 + n;", 466},
+		{"nested arrays", "[[10, 20], [30, 40]][1][0]", 30},
+		{"tuple ordering", "let (a, b, c) = (2, 4, 8); a * 100 + b * 10 + c;", 248},
+		{"hash update", `let mut h = {"a": 1}; h["a"] = 8; h["a"];`, 8},
+		{"hash missing", `{"a": 1}["missing"]`, Null},
+		{"string concatenation", `"ab" + "" + "cd"`, "abcd"},
+		{"negative index", "[1, 2][-1]", Null},
+		{"empty array index", "[][0]", Null},
+		{"tuple upper bound", "(1, 2)[2]", Null},
+		{"empty string index", `""[0]`, Null},
+		{"descending singleton range", "let a = 4..4; a[0];", 4},
+		{"range crosses zero", "let a = -2..2; a[3];", 1},
+		{"zero iteration loop", "let mut n = 7; while (false) { n++; } n;", 7},
+		{"nested loop", "let mut i = 0; let mut j = 0; let mut sum = 0; while (i < 3) { j = 0; while (j < 4) { sum += 1; j++; } i++; } sum;", 12},
+		{"return from conditional", "let f = (a: i64): i64 => { if (a > 0) { return 7; }; return 9; }; f(1) + f(0);", 16},
+		{"distinct closure environments", "let make = (a: i64): func<(i64)->i64> => { (b: i64): i64 => { a + b; }; }; let f = make(10); let g = make(20); f(1) * 100 + g(1);", 1121},
+		{"global mutation must invalidate cache", "let mut n = 10; let f = (): i64 => { n; }; let before = f(); n = 20; before * 100 + f();", 1020},
+		{"cached call must preserve side effects", "let mut n = 0; let f = (): i64 => { n++; n; }; f(); f(); n;", 2},
+		{"default after explicit argument", "let f = (x = 5) => { x; }; let firstResult = f(9); let secondResult = f(); firstResult * 100 + secondResult;", 905},
+		{"two defaults after full call", "let f = (x = 2, y = 3) => { x * 10 + y; }; let before = f(7, 8); let after = f(); before * 100 + after;", 7823},
+		{"unicode string index", `"árvíz"[0]`, "á"},
+		{"unicode index after ascii", `"a🐟b"[1]`, "🐟"},
+		{"unicode index at logical end", `"é"[1]`, Null},
+		{"less than evaluation order", "let mut n = 0; n++ < n++", true},
+		{"less equal evaluation order", "let mut n = 0; n++ <= n++", true},
+		{"and short circuit", "false && (1 / 0 == 0)", false},
+		{"or short circuit", "true || (1 / 0 == 0)", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("unexpected panic: %v", r)
+				}
+			}()
+			machine := regressionCompileVM(t, tt.input)
+			if err := machine.Run(); err != nil {
+				t.Fatalf("runtime error: %+v", err)
+			}
+			testExpectedObject(t, tt.want, machine.LastPoppedStackElem())
+		})
+	}
+}
+
+func TestRegressionVMRuntimeErrors(t *testing.T) {
+	tests := []struct {
+		name, input string
+		want        exception.SharkErrorCode
+	}{
+		{"computed zero divisor", "let z = 2 - 2; 7 / z;", exception.SharkErrorDivisionByZero},
+		{"wrong arithmetic type", `1 + "x"`, exception.SharkErrorMismatchedTypes},
+		{"array index wrong type", `[1]["x"]`, exception.SharkErrorNonIndexable},
+		{"scalar index", "5[0]", exception.SharkErrorNonIndexable},
+		{"array write upper bound", "let mut a = [1]; a[1] = 2;", exception.SharkErrorIndexOutOfBounds},
+		{"array write negative", "let mut a = [1]; a[-1] = 2;", exception.SharkErrorIndexOutOfBounds},
+		{"nonhashable key", "{[1]: 2}", exception.SharkErrorNonHashable},
+		{"nonhashable lookup", `{"x": 1}[[1]]`, exception.SharkErrorNonHashable},
+		{"string minus", `"a" - "b"`, exception.SharkErrorUnknownStringOperator},
+		{"local decrement nonnumber", `let f = () => { let mut n = "x"; n--; }; f();`, exception.SharkErrorNonNumberDecrement},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("runtime panic instead of SharkError: %v", r)
+				}
+			}()
+			machine := regressionCompileVM(t, tt.input)
+			err := machine.Run()
+			if err == nil {
+				t.Fatalf("wanted runtime error %v", tt.want)
+			}
+			if err.ErrCode != tt.want {
+				t.Errorf("got error code %v, want %v (%+v)", err.ErrCode, tt.want, err)
+			}
+		})
+	}
+}
+
+func TestRegressionVMStackBalance(t *testing.T) {
+	tests := []struct{ name, input string }{
+		{"straight line", "1; 2; 3;"},
+		{"ordinary call", "let f = (x) => { x; }; f(1); f(2);"},
+		{"loop body expression", "let mut n = 0; while (n < 20) { n++; } n;"},
+		{"loop body assignment", "let mut n = 0; while (n < 20) { n = n + 1; } n;"},
+		{"provided default", "let f = (x = 2) => { x; }; f(9);"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := regressionCompileVM(t, tt.input)
+			if err := m.Run(); err != nil {
+				t.Fatalf("runtime error: %+v", err)
+			}
+			if m.sp != 0 || m.framesIndex != 1 {
+				t.Errorf("unbalanced VM: sp=%d frames=%d, want sp=0 frames=1", m.sp, m.framesIndex)
+			}
+		})
+	}
+}
+
+func regressionInstructions(parts ...[]byte) code.Instructions {
+	var ins code.Instructions
+	for _, p := range parts {
+		ins = append(ins, p...)
+	}
+	return ins
+}
+
+func TestRegressionVMRangeLimits(t *testing.T) {
+	tests := []struct {
+		name       string
+		start, end int64
+		want       []int64
+	}{
+		{"ordinary ascending", -1, 1, []int64{-1, 0, 1}}, {"ordinary descending", 1, -1, []int64{1, 0, -1}},
+		{"max singleton", 9223372036854775807, 9223372036854775807, []int64{9223372036854775807}},
+		{"max endpoint", 9223372036854775806, 9223372036854775807, []int64{9223372036854775806, 9223372036854775807}},
+		{"min descending endpoint", -9223372036854775807, -9223372036854775808, []int64{-9223372036854775807, -9223372036854775808}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("valid small range panicked: %v", r)
+				}
+			}()
+			bc := &bytecode.Bytecode{Instructions: regressionInstructions(code.Make(code.OpConstant, 0), code.Make(code.OpConstant, 1), code.Make(code.OpRange), code.Make(code.OpPop)), Constants: []object.Object{&object.Int64{Value: tt.start}, &object.Int64{Value: tt.end}}}
+			m := NewDefault(bc)
+			if err := m.Run(); err != nil {
+				t.Fatalf("run: %+v", err)
+			}
+			a, ok := m.LastPoppedStackElem().(*object.Array)
+			if !ok || len(a.Elements) != len(tt.want) {
+				t.Fatalf("bad range: %+v", m.LastPoppedStackElem())
+			}
+			for i, w := range tt.want {
+				got, ok := a.Elements[i].(*object.Int64)
+				if !ok || got.Value != w {
+					t.Errorf("element %d = %+v want %d", i, a.Elements[i], w)
+				}
+			}
+		})
+	}
+}
+
+func TestRegressionVMMalformedBytecode(t *testing.T) {
+	tests := []struct {
+		name string
+		ins  code.Instructions
+	}{
+		{"unknown opcode", code.Instructions{255}}, {"truncated constant", code.Instructions{byte(code.OpConstant), 0}},
+		{"missing constant", code.Make(code.OpConstant, 0)}, {"pop empty stack", code.Make(code.OpPop)},
+		{"binary operation empty stack", code.Make(code.OpAdd)}, {"invalid global index", code.Make(code.OpGetGlobal, 65535)},
+		{"main frame bare return", code.Make(code.OpReturn)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("malformed bytecode panicked: %v", r)
+				}
+			}()
+			conf := config.NewDefaultVmConf()
+			conf.GlobalsSize = 8
+			m := New(&bytecode.Bytecode{Instructions: tt.ins}, &conf)
+			if err := m.Run(); err == nil {
+				t.Error("malformed bytecode accepted without runtime error")
+			}
+		})
+	}
+}
+
+func TestRegressionVMStackLimits(t *testing.T) {
+	tests := []struct {
+		name     string
+		ins      code.Instructions
+		capacity int
+	}{
+		{"operand stack overflow", regressionInstructions(code.Make(code.OpTrue), code.Make(code.OpFalse)), 1},
+		{"array construction at capacity", regressionInstructions(code.Make(code.OpTrue), code.Make(code.OpFalse), code.Make(code.OpArray, 2), code.Make(code.OpPop)), 2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			conf := config.NewDefaultVmConf()
+			conf.StackSize = tt.capacity
+			m := New(&bytecode.Bytecode{Instructions: tt.ins}, &conf)
+			err := m.Run()
+			if tt.capacity == 1 {
+				if err == nil || err.ErrCode != exception.SharkErrorVMStackOverflow {
+					t.Errorf("wanted stack overflow, got %+v", err)
+				}
+			} else if err != nil {
+				t.Errorf("unexpected stack error: %+v", err)
+			}
+		})
+	}
+}
+
+func TestRegressionVMCacheClosureIdentity(t *testing.T) {
+	tests := []struct {
+		name        string
+		args        []object.Object
+		left, right int64
+	}{
+		{"zero arguments", nil, 1, 2},
+		{"same argument", []object.Object{&object.Int64{Value: 42}}, 1, 2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := NewDefault(&bytecode.Bytecode{})
+			fn := &object.CompiledFunction{}
+			a := &object.Closure{Fn: fn, Free: []object.Object{&object.Int64{Value: tt.left}}}
+			b := &object.Closure{Fn: fn, Free: []object.Object{&object.Int64{Value: tt.right}}}
+			ka, ca := m.createCacheKey(a, tt.args)
+			kb, cb := m.createCacheKey(b, tt.args)
+			if ca && cb && ka == kb {
+				t.Errorf("closures with distinct captured values share cache key %q", ka)
+			}
+		})
+	}
 }
 
 func parse(input string) *ast.Program {

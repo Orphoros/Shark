@@ -651,3 +651,118 @@ func TestDigits(t *testing.T) {
 		}
 	})
 }
+
+func TestRegressionLexerTokens(t *testing.T) {
+	type wantToken struct {
+		typ     token.Type
+		literal string
+	}
+	tests := []struct {
+		name, input string
+		want        []wantToken
+	}{
+		{"empty", "", nil},
+		{"whitespace", " \t\r\n", nil},
+		{"unicode identifier", "árvíz2", []wantToken{{token.IDENT, "árvíz2"}}},
+		{"keyword boundary", "let let2 trueValue", []wantToken{{token.LET, "let"}, {token.IDENT, "let2"}, {token.IDENT, "trueValue"}}},
+		{"comment at eof", "// nothing", nil},
+		{"block then token", "/* x */42", []wantToken{{token.INT, "42"}}},
+		{"adjacent block comments", "/*a*//*b*/42", []wantToken{{token.INT, "42"}}},
+		{"mixed comments", "/*a*/ //b\n42", []wantToken{{token.INT, "42"}}},
+		{"comments between operators", "1/*a*/+/*b*/2", []wantToken{{token.INT, "1"}, {token.PLUS, "+"}, {token.INT, "2"}}},
+		{"range without spaces", "1..2", []wantToken{{token.INT, "1"}, {token.RANGE, ".."}, {token.INT, "2"}}},
+		{"comment markers in string", `"/*a*/ //b"`, []wantToken{{token.STRING, "/*a*/ //b"}}},
+		{"escaped quote and slash", `"a\"b\\c"`, []wantToken{{token.STRING, "a\"b\\c"}}},
+		{"lone dot", ". 1", []wantToken{{token.ILLEGAL, "."}, {token.INT, "1"}}},
+		{"lone ampersand", "& 1", []wantToken{{token.ILLEGAL, "&"}, {token.INT, "1"}}},
+		{"lone pipe", "| 1", []wantToken{{token.ILLEGAL, "|"}, {token.INT, "1"}}},
+		{"illegal character advances", "@ 1", []wantToken{{token.ILLEGAL, "@"}, {token.INT, "1"}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			l := New(&tt.input)
+			for i, w := range tt.want {
+				got := l.NextToken()
+				if got.Type != w.typ || got.Literal != w.literal {
+					t.Fatalf("token %d: got (%q,%q), want (%q,%q)", i, got.Type, got.Literal, w.typ, w.literal)
+				}
+			}
+			for i := 0; i < 2; i++ {
+				if got := l.NextToken(); got.Type != token.EOF {
+					t.Fatalf("expected EOF, got %+v", got)
+				}
+			}
+			if errs := l.PopErrors(); len(errs) != 0 {
+				t.Fatalf("unexpected lexer diagnostics: %+v", errs)
+			}
+		})
+	}
+}
+
+func TestRegressionLexerDiagnostics(t *testing.T) {
+	tests := []struct {
+		name, input string
+		wantError   bool
+	}{
+		{"unterminated block comment", "/* never closed", true},
+		{"unterminated empty block comment", "/*", true},
+		{"unterminated string", `"abc`, true},
+		{"dangling escape", "\"abc\\", true},
+		{"trailing separator", "123_", true},
+		{"repeated separator", "1__2", true},
+		{"bad hex prefix", "0xx1", true},
+		{"valid separated decimal", "1_234", false},
+		{"valid empty comment", "/**/", false},
+		{"valid escaped newline", `"a\nb"`, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			l := New(&tt.input)
+			reachedEOF := false
+			illegal := false
+			for i := 0; i < len([]rune(tt.input))+3; i++ {
+				tok := l.NextToken()
+				if tok.Type == token.ILLEGAL {
+					illegal = true
+				}
+				if tok.Type == token.EOF {
+					reachedEOF = true
+					break
+				}
+			}
+			if !reachedEOF {
+				t.Fatal("lexer did not reach EOF within token bound")
+			}
+			errs := l.PopErrors()
+			if (len(errs) > 0 || illegal) != tt.wantError {
+				t.Errorf("want diagnostic=%v, got errors=%+v illegal=%v", tt.wantError, errs, illegal)
+			}
+			if again := l.PopErrors(); len(again) != 0 {
+				t.Errorf("PopErrors did not drain: %+v", again)
+			}
+		})
+	}
+}
+
+func TestRegressionLexerLinePositions(t *testing.T) {
+	tests := []struct {
+		name, input string
+		line, col   int
+	}{
+		{"LF", "\n42", 2, 1}, {"CRLF", "\r\n42", 2, 1}, {"CR", "\r42", 2, 1},
+		{"after line comment", "//a\n42", 2, 1}, {"after block comment", "/*a*/42", 1, 6},
+		{"multiline block comment", "/*a\nb*/42", 2, 4},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			l := New(&tt.input)
+			got := l.NextToken()
+			if got.Type != token.INT || got.Literal != "42" {
+				t.Fatalf("expected 42, got %+v", got)
+			}
+			if got.Pos.Line != tt.line || got.Pos.ColFrom != tt.col || got.Pos.LineTo != tt.line || got.Pos.ColTo != tt.col+2 {
+				t.Errorf("got span %+v; want line %d columns %d..%d", got.Pos, tt.line, tt.col, tt.col+2)
+			}
+		})
+	}
+}

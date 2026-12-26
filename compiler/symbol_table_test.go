@@ -405,3 +405,47 @@ func TestFindSymbolByName(t *testing.T) {
 		}
 	})
 }
+
+func TestRegressionSymbolCaptureStability(t *testing.T) {
+	tests := []struct {
+		name              string
+		mutable, variadic bool
+		depth             int
+	}{
+		{"immutable", false, false, 1}, {"mutable", true, false, 1}, {"variadic", false, true, 1}, {"transitive capture", true, true, 3},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := NewSymbolTable()
+			root.Define("global", false, false, types.TSharkI64{}, nil)
+			outer := NewEnclosedSymbolTable(root)
+			original := outer.Define("captured", tt.mutable, tt.variadic, types.TSharkI64{}, nil)
+			inner := outer
+			for i := 0; i < tt.depth; i++ {
+				inner = NewEnclosedSymbolTable(inner)
+			}
+			for i := 0; i < 3; i++ {
+				s, ok := inner.Resolve("captured")
+				if !ok || s.Scope != FreeScope || s.Index != 0 || s.Mutable != tt.mutable || s.VariadicType != tt.variadic || !s.ObjType.Is(original.ObjType) {
+					t.Fatalf("bad capture: %+v, found=%v", s, ok)
+				}
+			}
+			if len(inner.FreeSymbols) != 1 {
+				t.Errorf("duplicate captures: %+v", inner.FreeSymbols)
+			}
+			if g, ok := inner.Resolve("global"); !ok || g.Scope != GlobalScope {
+				t.Errorf("global resolution: %+v, %v", g, ok)
+			}
+			if _, ok := inner.Resolve("unknown"); ok {
+				t.Error("resolved unknown identifier")
+			}
+			if len(inner.FreeSymbols) != 1 {
+				t.Error("global/missing lookup changed captures")
+			}
+			local := inner.Define("local", false, false, types.TSharkI64{}, nil)
+			if local.Index != 0 {
+				t.Errorf("free symbol consumed local slot: %+v", local)
+			}
+		})
+	}
+}

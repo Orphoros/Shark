@@ -138,3 +138,127 @@ func TestObjects(t *testing.T) {
 		}
 	})
 }
+
+func TestRegressionBuiltinBadArguments(t *testing.T) {
+	tests := []struct {
+		name string
+		fn   BuiltinFunction
+		args []Object
+	}{
+		{"len no args", Len, nil}, {"len too many", Len, []Object{&String{Value: "x"}, &String{Value: "y"}}},
+		{"len integer", Len, []Object{&Int64{Value: 1}}}, {"first no args", First, nil},
+		{"first bool", First, []Object{&Boolean{Value: true}}}, {"last no args", Last, nil},
+		{"last integer", Last, []Object{&Int64{Value: 1}}}, {"rest no args", Rest, nil},
+		{"rest wrong type", Rest, []Object{&String{Value: "abc"}}}, {"push no args", Push, nil},
+		{"push wrong type", Push, []Object{&Int64{Value: 1}, &Int64{Value: 2}}},
+		{"typeof no args", ObjType, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("builtin panicked instead of returning Error: %v", r)
+				}
+			}()
+			got := tt.fn(tt.args...)
+			e, ok := got.(*Error)
+			if !ok || e.Message == "" {
+				t.Errorf("wanted nonempty error object, got %T (%+v)", got, got)
+			}
+		})
+	}
+}
+
+func TestRegressionBuiltinStringCharacters(t *testing.T) {
+	tests := []struct {
+		name, input string
+		fn          BuiltinFunction
+		want        interface{}
+	}{
+		{"ascii first", "abc", First, "a"}, {"ascii last", "abc", Last, "c"},
+		{"empty first", "", First, nil}, {"empty last", "", Last, nil},
+		{"accent first", "éx", First, "é"}, {"accent last", "xé", Last, "é"},
+		{"emoji first", "🐟a", First, "🐟"}, {"emoji last", "a🐟", Last, "🐟"},
+		{"empty length", "", Len, int64(0)}, {"ascii length", "abc", Len, int64(3)},
+		{"unicode length", "é🐟a", Len, int64(3)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := tt.fn(&String{Value: tt.input})
+			switch w := tt.want.(type) {
+			case nil:
+				if got != nil {
+					t.Errorf("want nil, got %+v", got)
+				}
+			case string:
+				s, ok := got.(*String)
+				if !ok || s.Value != w {
+					t.Errorf("want string %q, got %+v", w, got)
+				}
+			case int64:
+				n, ok := got.(*Int64)
+				if !ok || n.Value != w {
+					t.Errorf("want integer %d, got %+v", w, got)
+				}
+			}
+		})
+	}
+}
+
+func TestRegressionBuiltinArrayCopy(t *testing.T) {
+	tests := []struct {
+		name        string
+		fn          BuiltinFunction
+		appendValue bool
+		want        []int64
+	}{
+		{"rest", Rest, false, []int64{2, 3}}, {"push", Push, true, []int64{1, 2, 3, 4}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			src := &Array{Elements: []Object{&Int64{Value: 1}, &Int64{Value: 2}, &Int64{Value: 3}}}
+			args := []Object{src}
+			if tt.appendValue {
+				args = append(args, &Int64{Value: 4})
+			}
+			got, ok := tt.fn(args...).(*Array)
+			if !ok || len(got.Elements) != len(tt.want) {
+				t.Fatalf("bad result: %+v", got)
+			}
+			for i, w := range tt.want {
+				n, ok := got.Elements[i].(*Int64)
+				if !ok || n.Value != w {
+					t.Errorf("element %d got %+v want %d", i, got.Elements[i], w)
+				}
+			}
+			got.Elements[0] = &Int64{Value: 99}
+			for i, w := range []int64{1, 2, 3} {
+				if src.Elements[i].(*Int64).Value != w {
+					t.Errorf("original array changed at %d", i)
+				}
+			}
+		})
+	}
+}
+
+func TestRegressionObjectHashTypeSeparation(t *testing.T) {
+	tests := []struct {
+		name  string
+		a, b  Hashable
+		equal bool
+	}{
+		{"same unicode string", &String{Value: "árvíz"}, &String{Value: "árvíz"}, true},
+		{"different unicode string", &String{Value: "é"}, &String{Value: "e"}, false},
+		{"integer vs boolean", &Int64{Value: 1}, &Boolean{Value: true}, false},
+		{"integer vs string", &Int64{Value: 1}, &String{Value: "1"}, false},
+		{"zero vs false", &Int64{Value: 0}, &Boolean{Value: false}, false},
+		{"negative vs positive", &Int64{Value: -1}, &Int64{Value: 1}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.a.HashKey() == tt.b.HashKey(); got != tt.equal {
+				t.Errorf("hash key equality=%v want %v", got, tt.equal)
+			}
+		})
+	}
+}

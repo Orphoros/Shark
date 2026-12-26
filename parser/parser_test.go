@@ -1578,3 +1578,124 @@ func TestParsingHashLiteralsStringKeys(t *testing.T) {
 		}
 	})
 }
+
+func TestRegressionParserPrecedence(t *testing.T) {
+	tests := []struct{ name, input, want string }{
+		{"multiply assign RHS", "a *= b + c", "(a *= (b + c))"},
+		{"multiply assign mixed RHS", "a *= b * c + d", "(a *= ((b * c) + d))"},
+		{"subtract assign RHS", "a -= b * c", "(a -= (b * c))"},
+		{"divide assign RHS", "a /= b + c", "(a /= (b + c))"},
+		{"power versus product", "2 * 3 ** 4", "(2 * (3 ** 4))"},
+		{"nested index", "a[1][2 + 3]", "((a[1])[(2 + 3)])"},
+		{"nested call", "f(g(1), h(2))", "f(g(1), h(2))"},
+		{"grouped logic", "true && (false || true)", "(true && (false || true))"},
+		// Conventional semantics; keep only if these are Shark's intended rules.
+		{"and before or", "true || false && false", "(true || (false && false))"},
+		{"right associative power", "2 ** 3 ** 2", "(2 ** (3 ** 2))"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := New(lexer.New(&tt.input))
+			prog := p.ParseProgram()
+			checkParserErrors(t, p)
+			if prog == nil {
+				t.Fatal("nil program")
+			}
+			if got := prog.String(); got != tt.want {
+				t.Errorf("%q: AST=%q, want %q", tt.input, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestRegressionParserIntegerValues(t *testing.T) {
+	tests := []struct {
+		name, input string
+		want        int64
+	}{
+		{"max i64", "9223372036854775807", 9223372036854775807},
+		{"binary separators", "0b1010_0101", 165},
+		{"hex separators", "0xAB_CD", 43981},
+		{"octal separators", "0o7_1", 57},
+		{"decimal separators", "9_000_001", 9000001},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := New(lexer.New(&tt.input))
+			prog := p.ParseProgram()
+			checkParserErrors(t, p)
+			if prog == nil || len(prog.Statements) != 1 {
+				t.Fatalf("expected one statement, got %+v", prog)
+			}
+			stmt, ok := prog.Statements[0].(*ast.ExpressionStatement)
+			if !ok {
+				t.Fatalf("got %T", prog.Statements[0])
+			}
+			lit, ok := stmt.Expression.(*ast.IntegerLiteral)
+			if !ok || lit.Value != tt.want {
+				t.Fatalf("want integer %d, got %+v", tt.want, stmt.Expression)
+			}
+		})
+	}
+}
+
+func TestRegressionParserRejectsMalformedInput(t *testing.T) {
+	tests := []struct{ name, input string }{
+		{"missing identifier", "let = 1;"}, {"missing initializer", "let x = ;"},
+		{"missing operand", "1 +"}, {"unclosed group", "(1 + 2"},
+		{"unclosed array", "[1, 2"}, {"unclosed index", "a[0"},
+		{"unclosed call", "f(1, 2"}, {"unclosed hash", `{"a": 1`},
+		{"missing hash colon", `{"a" 1}`}, {"unclosed if block", "if (true) { 1"},
+		{"unclosed else block", "if (true) {1} else {2"},
+		{"unclosed function body", "let f = () => { 1"},
+		{"unclosed while body", "while (false) { 1"},
+		{"tuple numeric identifier", "let (1, b) = (2, 3);"}, {"tuple invalid second identifier", "let (a, true) = (2, 3);"}, {"integer overflow", "9223372036854775808"}, {"bad binary literal", "0b2"},
+		{"unterminated string", `"abc`}, {"unterminated block comment", "/*abc"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("parser panicked instead of reporting error: %v", r)
+				}
+			}()
+			p := New(lexer.New(&tt.input))
+			p.ParseProgram()
+			if len(p.Errors()) == 0 {
+				t.Errorf("accepted malformed input %q without diagnostics", tt.input)
+			}
+		})
+	}
+}
+
+func TestRegressionParserTupleBindingMutability(t *testing.T) {
+	tests := []struct {
+		name, input string
+		want        []bool
+	}{
+		{"none", "let (a, b, c) = (1, 2, 3);", []bool{false, false, false}},
+		{"first only", "let (mut a, b, c) = (1, 2, 3);", []bool{true, false, false}},
+		{"middle only", "let (a, mut b, c) = (1, 2, 3);", []bool{false, true, false}},
+		{"last only", "let (a, b, mut c) = (1, 2, 3);", []bool{false, false, true}},
+		{"first and last", "let (mut a, b, mut c) = (1, 2, 3);", []bool{true, false, true}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := New(lexer.New(&tt.input))
+			prog := p.ParseProgram()
+			checkParserErrors(t, p)
+			if len(prog.Statements) != 1 {
+				t.Fatalf("statement count %d", len(prog.Statements))
+			}
+			stmt, ok := prog.Statements[0].(*ast.TupleDeconstruction)
+			if !ok || len(stmt.Names) != len(tt.want) {
+				t.Fatalf("invalid tuple declaration: %+v", prog.Statements[0])
+			}
+			for i, w := range tt.want {
+				if got := stmt.Names[i].Mutable; got != w {
+					t.Errorf("binding %s mutable=%v want %v", stmt.Names[i].Value, got, w)
+				}
+			}
+		})
+	}
+}
