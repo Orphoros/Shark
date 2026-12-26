@@ -96,7 +96,7 @@ func Len(args ...Object) Object {
 
 	switch arg := args[0].(type) {
 	case *String:
-		return &Int64{Value: int64(len(arg.Value))}
+		return &Int64{Value: int64(len([]rune(arg.Value)))}
 	case *Array:
 		return &Int64{Value: int64(len(arg.Elements))}
 	// FIXME: Make new type collection to support hash maps for length
@@ -116,8 +116,8 @@ func First(args ...Object) Object {
 
 	switch arg := args[0].(type) {
 	case *String:
-		if len(arg.Value) > 0 {
-			return &String{Value: string(arg.Value[0])}
+		if len([]rune(arg.Value)) > 0 {
+			return &String{Value: string([]rune(arg.Value)[0])}
 		}
 		return nil
 	case *Array:
@@ -152,9 +152,9 @@ func Last(args ...Object) Object {
 
 	switch arg := args[0].(type) {
 	case *String:
-		length := len(arg.Value)
+		length := len([]rune(arg.Value))
 		if length > 0 {
-			return &String{Value: string(arg.Value[length-1])}
+			return &String{Value: string([]rune(arg.Value)[length-1])}
 		}
 		return nil
 	case *Array:
@@ -179,7 +179,10 @@ func Rest(args ...Object) Object {
 		return newError("wrong number of arguments. got=%d, want=1", len(args))
 	}
 
-	arr := args[0].(*Array)
+	arr, ok := args[0].(*Array)
+	if !ok || arr == nil {
+		return newError("argument to `rest` must be array, got %T", args[0])
+	}
 	length := len(arr.Elements)
 	if length > 0 {
 		newElements := make([]Object, length-1)
@@ -195,7 +198,10 @@ func Push(args ...Object) Object {
 		return newError("wrong number of arguments. got=%d, want=2", len(args))
 	}
 
-	arr := args[0].(*Array)
+	arr, ok := args[0].(*Array)
+	if !ok || arr == nil {
+		return newError("argument to `push` must be array, got %T", args[0])
+	}
 	length := len(arr.Elements)
 
 	newElements := make([]Object, length+1)

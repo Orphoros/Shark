@@ -153,11 +153,11 @@ func TestBooleanExpressions(t *testing.T) {
 			},
 			{
 				input:             "1 < 2",
-				expectedConstants: []interface{}{2, 1},
+				expectedConstants: []interface{}{1, 2},
 				expectedInstructions: []code.Instructions{
 					code.Make(code.OpConstant, 0),
 					code.Make(code.OpConstant, 1),
-					code.Make(code.OpGreaterThan),
+					code.Make(code.OpLessThan),
 					code.Make(code.OpPop),
 				},
 			},
@@ -173,11 +173,11 @@ func TestBooleanExpressions(t *testing.T) {
 			},
 			{
 				input:             "1 <= 2",
-				expectedConstants: []interface{}{2, 1},
+				expectedConstants: []interface{}{1, 2},
 				expectedInstructions: []code.Instructions{
 					code.Make(code.OpConstant, 0),
 					code.Make(code.OpConstant, 1),
-					code.Make(code.OpGreaterThanEqual),
+					code.Make(code.OpLessThanEqual),
 					code.Make(code.OpPop),
 				},
 			},
@@ -226,8 +226,14 @@ func TestBooleanExpressions(t *testing.T) {
 				expectedConstants: []interface{}{},
 				expectedInstructions: []code.Instructions{
 					code.Make(code.OpTrue),
-					code.Make(code.OpFalse),
+					code.Make(code.OpTrue),
 					code.Make(code.OpAnd),
+					code.Make(code.OpJumpNotTruthy, 12),
+					code.Make(code.OpFalse),
+					code.Make(code.OpTrue),
+					code.Make(code.OpAnd),
+					code.Make(code.OpJump, 13),
+					code.Make(code.OpFalse),
 					code.Make(code.OpPop),
 				},
 			},
@@ -236,6 +242,12 @@ func TestBooleanExpressions(t *testing.T) {
 				expectedConstants: []interface{}{},
 				expectedInstructions: []code.Instructions{
 					code.Make(code.OpTrue),
+					code.Make(code.OpFalse),
+					code.Make(code.OpOr),
+					code.Make(code.OpJumpNotTruthy, 10),
+					code.Make(code.OpTrue),
+					code.Make(code.OpJump, 13),
+					code.Make(code.OpFalse),
 					code.Make(code.OpFalse),
 					code.Make(code.OpOr),
 					code.Make(code.OpPop),
@@ -386,18 +398,20 @@ func TestWhileStatement(t *testing.T) {
 					// 0003
 					code.Make(code.OpSetGlobal, 0),
 					// 0006
-					code.Make(code.OpConstant, 1),
-					// 0009
 					code.Make(code.OpGetGlobal, 0),
+					// 0009
+					code.Make(code.OpConstant, 1),
 					// 0012
-					code.Make(code.OpGreaterThan),
+					code.Make(code.OpLessThan),
 					// 0013
-					code.Make(code.OpJumpNotTruthy, 25),
+					code.Make(code.OpJumpNotTruthy, 26),
 					// 0016
 					code.Make(code.OpGetGlobal, 0),
 					// 0019
 					code.Make(code.OpIncrementGlobal, 0),
 					// 0022
+					code.Make(code.OpPop),
+					// 0023
 					code.Make(code.OpJump, 6),
 				},
 			},

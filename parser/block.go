@@ -17,5 +17,9 @@ func (p *Parser) parseBlockStatement() *ast.BlockStatement {
 		p.nextToken()
 	}
 
+	if p.curTokenIs(token.EOF) {
+		p.peekError(token.RBRACE)
+	}
+
 	return block
 }

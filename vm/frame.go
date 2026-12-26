@@ -11,6 +11,7 @@ type Frame struct {
 	ip          int
 	basePointer int
 	canCache    bool
+	numArgs     int
 }
 
 func NewFrame(cl *object.Closure, basePointer int) *Frame {

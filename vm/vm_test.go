@@ -1411,14 +1411,6 @@ func TestRegressionVMStackBalance(t *testing.T) {
 	}
 }
 
-func regressionInstructions(parts ...[]byte) code.Instructions {
-	var ins code.Instructions
-	for _, p := range parts {
-		ins = append(ins, p...)
-	}
-	return ins
-}
-
 func TestRegressionVMRangeLimits(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -1533,7 +1525,69 @@ func TestRegressionVMCacheClosureIdentity(t *testing.T) {
 	}
 }
 
-func bugfixInstructions(parts ...[]byte) code.Instructions {
+func TestRangeAllocationLimit(t *testing.T) {
+	const limit = 1 << 20
+	tests := []struct {
+		name       string
+		start, end int64
+		wantLen    int
+		wantError  bool
+	}{
+		{"min singleton", -9223372036854775808, -9223372036854775808, 1, false},
+		{"max singleton", 9223372036854775807, 9223372036854775807, 1, false},
+		{"at allocation limit", 0, limit - 1, limit, false},
+		{"descending at allocation limit", limit - 1, 0, limit, false},
+		{"one beyond allocation limit", 0, limit, 0, true},
+		{"descending beyond allocation limit", limit, 0, 0, true},
+		{"ascending huge", -9223372036854775808, 9223372036854775807, 0, true},
+		{"descending huge", 9223372036854775807, -9223372036854775808, 0, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var ins code.Instructions
+			for _, instruction := range [][]byte{
+				code.Make(code.OpConstant, 0), code.Make(code.OpConstant, 1),
+				code.Make(code.OpRange), code.Make(code.OpPop),
+			} {
+				ins = append(ins, instruction...)
+			}
+			machine := NewDefault(&bytecode.Bytecode{
+				Instructions: ins,
+				Constants:    []object.Object{&object.Int64{Value: tt.start}, &object.Int64{Value: tt.end}},
+			})
+			err := machine.Run()
+			if tt.wantError {
+				if err == nil || err.ErrCode != exception.SharkErrorVMStackOverflow {
+					t.Fatalf("expected range allocation error, got %+v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected runtime error: %+v", err)
+			}
+			got, ok := machine.LastPoppedStackElem().(*object.Array)
+			if !ok || len(got.Elements) != tt.wantLen {
+				t.Fatalf("expected range with %d elements, got %T", tt.wantLen, machine.LastPoppedStackElem())
+			}
+			step := int64(1)
+			if tt.start > tt.end {
+				step = -1
+			}
+			for i, element := range got.Elements {
+				want := tt.start + int64(i)*step
+				value, ok := element.(*object.Int64)
+				if !ok || value.Value != want {
+					t.Fatalf("element %d = %v, want %d", i, element, want)
+				}
+			}
+			if machine.sp != 0 || machine.framesIndex != 1 {
+				t.Errorf("unbalanced VM: sp=%d frames=%d", machine.sp, machine.framesIndex)
+			}
+		})
+	}
+}
+
+func regressionInstructions(parts ...[]byte) code.Instructions {
 	var result code.Instructions
 	for _, part := range parts {
 		result = append(result, part...)
@@ -1555,18 +1609,18 @@ func TestBugfixDefaultFrameReuse(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			// Function: f(x=2,y=3) { return x*10+y }
-			fn := &object.CompiledFunction{NumLocals: 2, NumParameters: 2, NumDefaults: 2, Instructions: bugfixInstructions(
+			fn := &object.CompiledFunction{NumLocals: 2, NumParameters: 2, NumDefaults: 2, Instructions: regressionInstructions(
 				code.Make(code.OpConstant, 0), code.Make(code.OpSetLocalDefault, 0), code.Make(code.OpConstant, 1), code.Make(code.OpSetLocalDefault, 1),
 				code.Make(code.OpGetLocal, 0), code.Make(code.OpConstant, 2), code.Make(code.OpMul), code.Make(code.OpGetLocal, 1), code.Make(code.OpAdd), code.Make(code.OpReturnValue))}
 			constants := []object.Object{&object.Int64{Value: 2}, &object.Int64{Value: 3}, &object.Int64{Value: 10}, fn}
-			ins := bugfixInstructions(code.Make(code.OpClosure, 3, 0), code.Make(code.OpSetGlobal, 0))
+			ins := regressionInstructions(code.Make(code.OpClosure, 3, 0), code.Make(code.OpSetGlobal, 0))
 			for _, args := range [][]int{tt.first, tt.second} {
 				ins = append(ins, code.Make(code.OpGetGlobal, 0)...)
 				for _, arg := range args {
 					constants = append(constants, &object.Int64{Value: int64(arg)})
 					ins = append(ins, code.Make(code.OpConstant, len(constants)-1)...)
 				}
-				ins = append(ins, bugfixInstructions(code.Make(code.OpCall, len(args)), code.Make(code.OpPop))...)
+				ins = append(ins, regressionInstructions(code.Make(code.OpCall, len(args)), code.Make(code.OpPop))...)
 			}
 			m := NewDefault(&bytecode.Bytecode{Instructions: ins, Constants: constants})
 			if err := m.Run(); err != nil {
@@ -1590,14 +1644,14 @@ func TestBugfixCacheEligibility(t *testing.T) {
 		free, args []object.Object
 		want       bool
 	}{
-		{"pure scalar", bugfixInstructions(code.Make(code.OpGetLocal, 0), code.Make(code.OpReturnValue)), nil, []object.Object{&object.Int64{Value: 1}}, true},
-		{"captured value", bugfixInstructions(code.Make(code.OpGetFree, 0), code.Make(code.OpReturnValue)), []object.Object{&object.Int64{Value: 1}}, nil, false},
-		{"global read", bugfixInstructions(code.Make(code.OpGetGlobal, 0), code.Make(code.OpReturnValue)), nil, nil, false},
-		{"global write", bugfixInstructions(code.Make(code.OpTrue), code.Make(code.OpSetGlobal, 0), code.Make(code.OpReturn)), nil, nil, false},
-		{"mutable result", bugfixInstructions(code.Make(code.OpArray, 0), code.Make(code.OpReturnValue)), nil, nil, false},
-		{"mutable argument", bugfixInstructions(code.Make(code.OpGetLocal, 0), code.Make(code.OpReturnValue)), nil, []object.Object{&object.Array{}}, false},
-		{"builtin call", bugfixInstructions(code.Make(code.OpGetBuiltin, 1), code.Make(code.OpCall, 0), code.Make(code.OpReturnValue)), nil, nil, false},
-		{"self recursion", bugfixInstructions(code.Make(code.OpCurrentClosure), code.Make(code.OpGetLocal, 0), code.Make(code.OpCall, 1), code.Make(code.OpReturnValue)), nil, []object.Object{&object.Int64{Value: 1}}, true},
+		{"pure scalar", regressionInstructions(code.Make(code.OpGetLocal, 0), code.Make(code.OpReturnValue)), nil, []object.Object{&object.Int64{Value: 1}}, true},
+		{"captured value", regressionInstructions(code.Make(code.OpGetFree, 0), code.Make(code.OpReturnValue)), []object.Object{&object.Int64{Value: 1}}, nil, false},
+		{"global read", regressionInstructions(code.Make(code.OpGetGlobal, 0), code.Make(code.OpReturnValue)), nil, nil, false},
+		{"global write", regressionInstructions(code.Make(code.OpTrue), code.Make(code.OpSetGlobal, 0), code.Make(code.OpReturn)), nil, nil, false},
+		{"mutable result", regressionInstructions(code.Make(code.OpArray, 0), code.Make(code.OpReturnValue)), nil, nil, false},
+		{"mutable argument", regressionInstructions(code.Make(code.OpGetLocal, 0), code.Make(code.OpReturnValue)), nil, []object.Object{&object.Array{}}, false},
+		{"builtin call", regressionInstructions(code.Make(code.OpGetBuiltin, 1), code.Make(code.OpCall, 0), code.Make(code.OpReturnValue)), nil, nil, false},
+		{"self recursion", regressionInstructions(code.Make(code.OpCurrentClosure), code.Make(code.OpGetLocal, 0), code.Make(code.OpCall, 1), code.Make(code.OpReturnValue)), nil, []object.Object{&object.Int64{Value: 1}}, true},
 		{"truncated instruction", code.Instructions{byte(code.OpConstant)}, nil, nil, false},
 	}
 	for _, tt := range tests {
@@ -1625,7 +1679,7 @@ func TestBugfixCallLocalBounds(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			fn := &object.CompiledFunction{NumLocals: tt.locals, NumParameters: tt.params, NumDefaults: tt.defaults}
-			bc := &bytecode.Bytecode{Constants: []object.Object{fn}, Instructions: bugfixInstructions(code.Make(code.OpClosure, 0, 0), code.Make(code.OpCall, 0), code.Make(code.OpPop))}
+			bc := &bytecode.Bytecode{Constants: []object.Object{fn}, Instructions: regressionInstructions(code.Make(code.OpClosure, 0, 0), code.Make(code.OpCall, 0), code.Make(code.OpPop))}
 			conf := config.NewDefaultVmConf()
 			conf.StackSize = tt.stack
 			if err := New(bc, &conf).Run(); err == nil {
@@ -1638,29 +1692,29 @@ func TestBugfixCallLocalBounds(t *testing.T) {
 func TestBugfixCoreVMBytecode(t *testing.T) {
 	intObj := func(n int64) object.Object { return &object.Int64{Value: n} }
 	m := code.Make
-	closure := &object.CompiledFunction{NumLocals: 1, NumParameters: 1, Instructions: bugfixInstructions(m(code.OpGetFree, 0), m(code.OpGetLocal, 0), m(code.OpAdd), m(code.OpReturnValue))}
-	readGlobal := &object.CompiledFunction{Instructions: bugfixInstructions(m(code.OpGetGlobal, 0), m(code.OpReturnValue))}
-	incrementGlobal := &object.CompiledFunction{Instructions: bugfixInstructions(m(code.OpIncrementGlobal, 0), m(code.OpGetGlobal, 0), m(code.OpReturnValue))}
+	closure := &object.CompiledFunction{NumLocals: 1, NumParameters: 1, Instructions: regressionInstructions(m(code.OpGetFree, 0), m(code.OpGetLocal, 0), m(code.OpAdd), m(code.OpReturnValue))}
+	readGlobal := &object.CompiledFunction{Instructions: regressionInstructions(m(code.OpGetGlobal, 0), m(code.OpReturnValue))}
+	incrementGlobal := &object.CompiledFunction{Instructions: regressionInstructions(m(code.OpIncrementGlobal, 0), m(code.OpGetGlobal, 0), m(code.OpReturnValue))}
 	tests := []struct {
 		name         string
 		constants    []object.Object
 		instructions code.Instructions
 		want         int64
 	}{
-		{"closures with different captures", []object.Object{intObj(10), intObj(20), intObj(1), intObj(100), closure}, bugfixInstructions(
+		{"closures with different captures", []object.Object{intObj(10), intObj(20), intObj(1), intObj(100), closure}, regressionInstructions(
 			m(code.OpConstant, 0), m(code.OpClosure, 4, 1), m(code.OpSetGlobal, 0),
 			m(code.OpConstant, 1), m(code.OpClosure, 4, 1), m(code.OpSetGlobal, 1),
 			m(code.OpGetGlobal, 0), m(code.OpConstant, 2), m(code.OpCall, 1), m(code.OpConstant, 3), m(code.OpMul),
 			m(code.OpGetGlobal, 1), m(code.OpConstant, 2), m(code.OpCall, 1), m(code.OpAdd), m(code.OpPop)), 1121},
-		{"global change invalidates result", []object.Object{intObj(10), intObj(20), readGlobal}, bugfixInstructions(
+		{"global change invalidates result", []object.Object{intObj(10), intObj(20), readGlobal}, regressionInstructions(
 			m(code.OpConstant, 0), m(code.OpSetGlobal, 0), m(code.OpClosure, 2, 0), m(code.OpSetGlobal, 1),
 			m(code.OpGetGlobal, 1), m(code.OpCall, 0), m(code.OpPop), m(code.OpConstant, 1), m(code.OpSetGlobal, 0),
 			m(code.OpGetGlobal, 1), m(code.OpCall, 0), m(code.OpPop)), 20},
-		{"repeated calls preserve side effects", []object.Object{intObj(0), incrementGlobal}, bugfixInstructions(
+		{"repeated calls preserve side effects", []object.Object{intObj(0), incrementGlobal}, regressionInstructions(
 			m(code.OpConstant, 0), m(code.OpSetGlobal, 0), m(code.OpClosure, 1, 0), m(code.OpSetGlobal, 1),
 			m(code.OpGetGlobal, 1), m(code.OpCall, 0), m(code.OpPop), m(code.OpGetGlobal, 1), m(code.OpCall, 0), m(code.OpPop),
 			m(code.OpGetGlobal, 0), m(code.OpPop)), 2},
-		{"twenty loop iterations balance stack", []object.Object{intObj(0), intObj(20)}, bugfixInstructions(
+		{"twenty loop iterations balance stack", []object.Object{intObj(0), intObj(20)}, regressionInstructions(
 			m(code.OpConstant, 0), m(code.OpSetGlobal, 0), m(code.OpGetGlobal, 0), m(code.OpConstant, 1), m(code.OpLessThan),
 			m(code.OpJumpNotTruthy, 26), m(code.OpGetGlobal, 0), m(code.OpIncrementGlobal, 0), m(code.OpPop), m(code.OpJump, 6),
 			m(code.OpGetGlobal, 0), m(code.OpPop)), 20},

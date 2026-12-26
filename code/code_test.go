@@ -31,6 +31,8 @@ func TestMake(t *testing.T) {
 			{OpNotEqual, []int{}, []byte{byte(OpNotEqual)}},
 			{OpGreaterThan, []int{}, []byte{byte(OpGreaterThan)}},
 			{OpGreaterThanEqual, []int{}, []byte{byte(OpGreaterThanEqual)}},
+			{OpLessThan, []int{}, []byte{44}},
+			{OpLessThanEqual, []int{}, []byte{45}},
 			{OpMinus, []int{}, []byte{byte(OpMinus)}},
 			{OpBang, []int{}, []byte{byte(OpBang)}},
 			{OpJumpNotTruthy, []int{65534}, []byte{byte(OpJumpNotTruthy), 255, 254}},
@@ -40,7 +42,7 @@ func TestMake(t *testing.T) {
 			{OpSetGlobal, []int{65534}, []byte{byte(OpSetGlobal), 255, 254}},
 			{OpArray, []int{65534}, []byte{byte(OpArray), 255, 254}},
 			{OpTuple, []int{65534}, []byte{byte(OpTuple), 255, 254}},
-			{OpTupleDeconstruct, []int{65534}, []byte{byte(OpTupleDeconstruct), 255, 254}},
+			{OpTupleDeconstruct, []int{65534}, []byte{43, 255, 254}},
 			{OpHash, []int{65534}, []byte{byte(OpHash), 255, 254}},
 			{OpIndex, []int{}, []byte{byte(OpIndex)}},
 			{OpCall, []int{255}, []byte{byte(OpCall), 255}},
@@ -62,9 +64,6 @@ func TestMake(t *testing.T) {
 			{OpConstant, []int{256}, []byte{byte(OpConstant), 1, 0}},
 			{OpConstant, []int{65535}, []byte{byte(OpConstant), 255, 255}},
 			{OpClosure, []int{65535, 255}, []byte{byte(OpClosure), 255, 255, 255}},
-			{OpTupleDeconstruct, []int{257}, []byte{43, 1, 1}},
-			{OpLessThan, []int{}, []byte{44}},
-			{OpLessThanEqual, []int{}, []byte{45}},
 		}
 
 		for _, tt := range tests {
@@ -268,14 +267,14 @@ func TestReadOperands(t *testing.T) {
 			{OpDecrementGlobal, []int{65534}, 2},
 			{OpDecrementLocal, []int{255}, 1},
 			{OpSetLocalDefault, []int{255}, 1},
+			{OpLessThan, []int{}, 0},
+			{OpLessThanEqual, []int{}, 0},
 			{OpRange, nil, 0},
 			{OpCall, []int{0}, 1},
 			{OpConstant, []int{256}, 2},
 			{OpConstant, []int{65535}, 2},
 			{OpClosure, []int{65535, 255}, 3},
 			{OpTupleDeconstruct, []int{257}, 2},
-			{OpLessThan, nil, 0},
-			{OpLessThanEqual, nil, 0},
 		}
 
 		for _, tt := range tests {
@@ -287,12 +286,13 @@ func TestReadOperands(t *testing.T) {
 			}
 
 			operandsRead, n := ReadOperands(def, instruction[1:])
-			if n != tt.bytesRead {
-				t.Fatalf("wrong number of bytes read. want=%d, got=%d", tt.bytesRead, n)
-			}
 
 			if len(operandsRead) != len(tt.operands) {
 				t.Fatalf("wrong number of operands read. want=%d, got=%d", len(tt.operands), len(operandsRead))
+			}
+
+			if n != tt.bytesRead {
+				t.Fatalf("wrong number of bytes read. want=%d, got=%d", tt.bytesRead, n)
 			}
 
 			for i, want := range tt.operands {

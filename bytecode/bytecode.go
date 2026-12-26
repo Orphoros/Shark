@@ -67,6 +67,9 @@ func FromBytes(data ObjCode) (*Bytecode, error) {
 		return nil, err
 	}
 
+	if bytecodeLength < 0 || bytecodeLength > int64(r.Len()) {
+		return nil, fmt.Errorf("invalid bytecode payload length: %d (available %d)", bytecodeLength, r.Len())
+	}
 	bytecodeData := make([]byte, bytecodeLength)
 	if _, err := r.Read(bytecodeData); err != nil {
 		return nil, err

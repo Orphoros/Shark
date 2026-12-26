@@ -75,6 +75,9 @@ func (vm *VM) Run() *exception.SharkError {
 		ip = vm.currentFrame().ip
 		ins = vm.currentFrame().Instructions()
 		op = code.Opcode(ins[ip])
+		if err := vm.validateInstruction(ins, ip); err != nil {
+			return err
+		}
 
 		switch op {
 		case code.OpConstant:
@@ -98,7 +101,7 @@ func (vm *VM) Run() *exception.SharkError {
 			if err := vm.push(False); err != nil {
 				return err
 			}
-		case code.OpEqual, code.OpNotEqual, code.OpGreaterThan, code.OpGreaterThanEqual, code.OpAnd, code.OpOr:
+		case code.OpEqual, code.OpNotEqual, code.OpGreaterThan, code.OpGreaterThanEqual, code.OpLessThan, code.OpLessThanEqual, code.OpAnd, code.OpOr:
 			if err := vm.executeComparison(op); err != nil {
 				return err
 			}
@@ -141,7 +144,7 @@ func (vm *VM) Run() *exception.SharkError {
 			frame := vm.currentFrame()
 			intVal, ok := vm.stack[frame.basePointer+int(localIndex)].(*object.Int64)
 			if !ok {
-				return newSharkError(exception.SharkErrorNonNumberIncrement, vm.stack[frame.basePointer+int(localIndex)].Type())
+				return newSharkError(exception.SharkErrorNonNumberDecrement, vm.stack[frame.basePointer+int(localIndex)].Type())
 			}
 			vm.stack[frame.basePointer+int(localIndex)] = &object.Int64{Value: intVal.Value - 1}
 		case code.OpJump:
@@ -226,10 +229,11 @@ func (vm *VM) Run() *exception.SharkError {
 			if vm.currentFrame().basePointer == 0 {
 				return newSharkError(exception.SharkErrorTopLeverReturn)
 			}
+			oldSP := vm.sp
 			returnValue := vm.pop()
 			frame := vm.popFrame()
-			// clear the stack between sp and basePointer with nil
-			for i := vm.sp; i < frame.basePointer; i++ {
+			// clear the returning frame
+			for i := frame.basePointer - 1; i < oldSP; i++ {
 				vm.stack[i] = nil
 			}
 			vm.sp = frame.basePointer - 1
@@ -237,13 +241,13 @@ func (vm *VM) Run() *exception.SharkError {
 				return err
 			}
 			// cache the result if applicable
-			if frame.canCache {
+			if _, ok := cacheScalarKey(returnValue); frame.canCache && ok {
 				vm.cache.Add(frame.cacheKey, returnValue)
 			}
 		case code.OpReturn:
 			frame := vm.popFrame()
-			// clear the stack between sp and basePointer with nil
-			for i := vm.sp; i < frame.basePointer; i++ {
+			// clear the returning frame
+			for i := frame.basePointer - 1; i < vm.sp; i++ {
 				vm.stack[i] = nil
 			}
 			vm.sp = frame.basePointer - 1
@@ -291,23 +295,11 @@ func (vm *VM) Run() *exception.SharkError {
 				return newSharkError(exception.SharkErrorMismatchedTypes, "Integer", "Integer")
 			}
 
-			startVal := startInt.Value
-			endVal := endInt.Value
-
-			var elements []object.Object
-			if startVal > endVal {
-				elements = make([]object.Object, startVal-endVal+1)
-				for i, v := startVal, 0; i >= endVal; i, v = i-1, v+1 {
-					elements[v] = &object.Int64{Value: i}
-				}
-			} else {
-				elements = make([]object.Object, endVal-startVal+1)
-				for i, v := startVal, 0; i <= endVal; i, v = i+1, v+1 {
-					elements[v] = &object.Int64{Value: i}
-				}
+			array, err := buildRange(startInt.Value, endInt.Value)
+			if err != nil {
+				return err
 			}
-
-			if err := vm.push(&object.Array{Elements: elements}); err != nil {
+			if err := vm.push(array); err != nil {
 				return err
 			}
 		case code.OpSetLocal:
@@ -319,12 +311,13 @@ func (vm *VM) Run() *exception.SharkError {
 			if vm.sp == 0 {
 				return newSharkError(exception.SharkErrorNoDefaultValue)
 			}
-			// only set the local if the local's value is null
+			// only set the local if the argument was omitted
 			localIndex := code.ReadUint8(ins[ip+1:])
 			vm.currentFrame().ip += 1
 			frame := vm.currentFrame()
-			if vm.stack[frame.basePointer+int(localIndex)] == nil {
-				vm.stack[frame.basePointer+int(localIndex)] = vm.pop()
+			defaultValue := vm.pop()
+			if int(localIndex) >= frame.numArgs {
+				vm.stack[frame.basePointer+int(localIndex)] = defaultValue
 			}
 		case code.OpGetLocal:
 			localIndex := code.ReadUint8(ins[ip+1:])
@@ -362,6 +355,9 @@ func (vm *VM) Run() *exception.SharkError {
 		}
 	}
 
+	if vm.framesIndex != 1 {
+		return invalidInstruction(vm.currentFrame().ip, "function ended without return")
+	}
 	return nil
 }
 
@@ -484,9 +480,9 @@ func (vm *VM) executeBooleanComparison(op code.Opcode, left, right object.Object
 
 	switch op {
 	case code.OpEqual:
-		return vm.push(nativeBoolToBooleanObject(right == left))
+		return vm.push(nativeBoolToBooleanObject(rightValue == leftValue))
 	case code.OpNotEqual:
-		return vm.push(nativeBoolToBooleanObject(right != left))
+		return vm.push(nativeBoolToBooleanObject(rightValue != leftValue))
 	case code.OpAnd:
 		return vm.push(nativeBoolToBooleanObject(leftValue && rightValue))
 	case code.OpOr:
@@ -509,6 +505,10 @@ func (vm *VM) executeIntegerComparison(op code.Opcode, left, right object.Object
 		return vm.push(nativeBoolToBooleanObject(leftValue > rightValue))
 	case code.OpGreaterThanEqual:
 		return vm.push(nativeBoolToBooleanObject(leftValue >= rightValue))
+	case code.OpLessThan:
+		return vm.push(nativeBoolToBooleanObject(leftValue < rightValue))
+	case code.OpLessThanEqual:
+		return vm.push(nativeBoolToBooleanObject(leftValue <= rightValue))
 	default:
 		return newSharkError(exception.SharkErrorUnknownOperator, op)
 	}
@@ -646,14 +646,15 @@ func (vm *VM) executeArrayIndex(array, index object.Object) *exception.SharkErro
 
 func (vm *VM) executeStringIndex(str, index object.Object) *exception.SharkError {
 	strObject := str.(*object.String)
+	chars := []rune(strObject.Value)
 	i := index.(*object.Int64).Value
-	m := int64(len(strObject.Value) - 1)
+	m := int64(len(chars) - 1)
 
 	if i < 0 || i > m {
 		return vm.push(Null)
 	}
 
-	return vm.push(&object.String{Value: string(strObject.Value[i])})
+	return vm.push(&object.String{Value: string(chars[i])})
 }
 
 func (vm *VM) executeTupleIndex(tpl, index object.Object) *exception.SharkError {
@@ -797,8 +798,14 @@ func (vm *VM) executeCall(numArgs int) *exception.SharkError {
 	case *object.Closure:
 		cl := callee
 
+		if cl.Fn == nil {
+			return invalidInstruction(vm.currentFrame().ip, "nil function")
+		}
 		requiredArgs := cl.Fn.NumParameters
 		defaultArgs := cl.Fn.NumDefaults
+		if requiredArgs < 0 || cl.Fn.NumLocals < requiredArgs || defaultArgs < 0 || defaultArgs > requiredArgs {
+			return invalidInstruction(vm.currentFrame().ip, "invalid function locals or arity")
+		}
 		minArgs := requiredArgs - defaultArgs
 
 		if numArgs < minArgs || numArgs > requiredArgs {
@@ -809,6 +816,9 @@ func (vm *VM) executeCall(numArgs int) *exception.SharkError {
 			return newSharkError(exception.SharkErrorVMStackOverflow)
 		}
 
+		if cl.Fn.NumLocals > len(vm.stack)-(vm.sp-numArgs) {
+			return newSharkError(exception.SharkErrorVMStackOverflow)
+		}
 		frame := vm.frames[vm.framesIndex]
 		if frame == nil {
 			frame = &Frame{}
@@ -818,12 +828,16 @@ func (vm *VM) executeCall(numArgs int) *exception.SharkError {
 		frame.cl = cl
 		frame.ip = -1
 		frame.basePointer = vm.sp - numArgs
+		frame.numArgs = numArgs
 		frame.cacheKey = key
 		frame.canCache = canCache
 
 		vm.framesIndex++
 		vm.currentFrame().ip = frame.ip
 
+		for i := vm.sp; i < frame.basePointer+cl.Fn.NumLocals; i++ {
+			vm.stack[i] = nil
+		}
 		vm.sp = frame.basePointer + cl.Fn.NumLocals
 
 		return nil
@@ -833,7 +847,7 @@ func (vm *VM) executeCall(numArgs int) *exception.SharkError {
 			return err
 		}
 		result := vm.stack[vm.sp-1]
-		if canCache {
+		if _, ok := cacheScalarKey(result); canCache && ok {
 			vm.cache.Add(key, result)
 		}
 		return nil
@@ -848,6 +862,9 @@ func (vm *VM) createCacheKey(callee object.Object, args []object.Object) (string
 
 	switch callee := callee.(type) {
 	case *object.Closure:
+		if !vm.canMemoizeClosure(callee) {
+			return "", false
+		}
 		keyBuilder.WriteString(fmt.Sprintf("%p", callee.Fn))
 	case *object.Builtin:
 		if !callee.CanCache {
@@ -855,7 +872,7 @@ func (vm *VM) createCacheKey(callee object.Object, args []object.Object) (string
 		}
 		keyBuilder.WriteString(fmt.Sprintf("%p", callee))
 	default:
-		keyBuilder.WriteString(fmt.Sprintf("%p", callee))
+		return "", false
 	}
 
 	keyBuilder.WriteString("(")
@@ -863,8 +880,8 @@ func (vm *VM) createCacheKey(callee object.Object, args []object.Object) (string
 		if i > 0 {
 			keyBuilder.WriteString(",")
 		}
-		if hashableArg, ok := arg.(object.Hashable); ok {
-			keyBuilder.WriteString(fmt.Sprintf("%s:%v", arg.Type().SharkTypeString(), hashableArg.HashKey()))
+		if scalarKey, ok := cacheScalarKey(arg); ok {
+			keyBuilder.WriteString(scalarKey)
 		} else {
 			return "", false
 		}

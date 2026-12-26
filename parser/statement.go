@@ -176,6 +176,9 @@ func (p *Parser) parseTupleDestructuring() *ast.TupleDeconstruction {
 	}
 
 	stmt.Names = p.parseIdentifierList(variadicType)
+	if len(stmt.Names) == 0 {
+		return nil
+	}
 
 	if !p.expectPeek(token.RPAREN) {
 		return nil
@@ -199,15 +202,18 @@ func (p *Parser) parseIdentifierList(variadicType bool) []*ast.Identifier {
 	var identifiers []*ast.Identifier
 	mutable := false
 
-	if p.curTokenIs(token.RPAREN) {
-		return identifiers
-	}
-
 	if p.curTokenIs(token.MUTABLE) {
 		mutable = true
 		p.nextToken()
 	}
 
+	if !p.curTokenIs(token.IDENT) {
+		p.errors = append(p.errors, newSharkError(exception.SharkErrorIdentifierExpected, p.curToken.Literal,
+			"Use an identifier in tuple deconstruction",
+			exception.NewSharkErrorCause("Expected identifier", p.curToken.Pos),
+		))
+		return nil
+	}
 	ident := &ast.Identifier{Token: p.curToken, Value: p.curToken.Literal, Mutable: mutable, IsVariadic: variadicType}
 	identifiers = append(identifiers, ident)
 
@@ -220,9 +226,17 @@ func (p *Parser) parseIdentifierList(variadicType bool) []*ast.Identifier {
 			p.nextToken()
 		}
 
+		mutable = false
 		if p.curTokenIs(token.MUTABLE) {
 			mutable = true
 			p.nextToken()
+		}
+		if !p.curTokenIs(token.IDENT) {
+			p.errors = append(p.errors, newSharkError(exception.SharkErrorIdentifierExpected, p.curToken.Literal,
+				"Use an identifier in tuple deconstruction",
+				exception.NewSharkErrorCause("Expected identifier", p.curToken.Pos),
+			))
+			return nil
 		}
 		ident := &ast.Identifier{Token: p.curToken, Value: p.curToken.Literal, Mutable: mutable, IsVariadic: variadicType}
 		identifiers = append(identifiers, ident)

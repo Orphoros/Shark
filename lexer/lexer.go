@@ -43,13 +43,15 @@ func (l *Lexer) readChar() {
 // Advances to the next token in the input string and returns the new token.
 func (l *Lexer) NextToken() token.Token {
 	var tok token.Token
-	l.skipWhitespace()
-	if l.ch == '/' && l.peekChar() == '/' {
-		l.skipSingleLineComment()
-		return l.NextToken()
-	}
-	if l.ch == '/' && l.peekChar() == '*' {
-		l.skipMultiLineComment()
+	for {
+		l.skipWhitespace()
+		if l.ch == '/' && l.peekChar() == '/' {
+			l.skipSingleLineComment()
+		} else if l.ch == '/' && l.peekChar() == '*' {
+			l.skipMultiLineComment()
+		} else {
+			break
+		}
 	}
 	switch l.ch {
 	case '=':
@@ -203,6 +205,9 @@ func (l *Lexer) NextToken() token.Token {
 			tok = l.newToken(token.ILLEGAL, string(l.ch))
 		}
 	}
+	if tok.Type == "" {
+		tok = l.newToken(token.ILLEGAL, string(l.ch))
+	}
 	l.readChar()
 	return tok
 }
@@ -210,32 +215,59 @@ func (l *Lexer) NextToken() token.Token {
 // Reads a number from the input and returns it as a string.
 func (l *Lexer) readNumber() string {
 	str := ""
-	accept := "0123456789_"
+	accept := "0123456789"
+	prefixed := false
 	if l.ch == '0' && l.peekChar() == 'x' {
-		accept = "0x123456789abcdefABCDEF_"
+		accept = "0123456789abcdefABCDEF"
+		prefixed = true
 	}
 	if l.ch == '0' && l.peekChar() == 'b' {
-		accept = "0b01_"
+		accept = "01"
+		prefixed = true
 	}
 	if l.ch == '0' && l.peekChar() == 'o' {
-		accept = "o01234567_"
+		accept = "01234567"
+		prefixed = true
 	}
-	for strings.Contains(accept, string(l.ch)) {
-		if l.ch == '_' {
-			if !strings.Contains(accept, string(l.peekChar())) {
+	if prefixed {
+		str += string(l.ch)
+		l.readChar()
+		str += string(l.ch)
+	} else {
+		str += string(l.ch)
+	}
+	digitCount := 0
+	if !prefixed {
+		digitCount = 1
+	}
+	invalid := false
+	for {
+		next := l.peekChar()
+		if strings.ContainsRune(accept, next) {
+			l.readChar()
+			str += string(l.ch)
+			digitCount++
+		} else if next == '_' {
+			l.readChar()
+			if !strings.ContainsRune(accept, l.peekChar()) {
 				l.errors = append(l.errors, newSharkError(exception.SharkErrorInvalidNumber, nil,
 					"Remove the underscore from the number",
 					exception.NewSharkErrorCause("Underscore is not permitted here", token.Position{Line: l.curLine, ColFrom: l.curCol - 1, LineTo: l.curLine, ColTo: l.curCol}),
 				))
-				break
 			}
-		} else {
+		} else if prefixed && (unicode.IsLetter(next) || unicode.IsDigit(next)) {
+			l.readChar()
 			str += string(l.ch)
-			if !strings.Contains(accept, string(l.peekChar())) {
-				break
-			}
+			invalid = true
+		} else {
+			break
 		}
-		l.readChar()
+	}
+	if invalid || digitCount == 0 {
+		l.errors = append(l.errors, newSharkError(exception.SharkErrorInvalidNumber, nil,
+			"Use valid digits for the numeric base",
+			exception.NewSharkErrorCause("Invalid number", token.Position{Line: l.prevLine, ColFrom: l.prevCol, LineTo: l.curLine, ColTo: l.curCol}),
+		))
 	}
 	return str
 }
@@ -349,7 +381,7 @@ func (l *Lexer) peekChar() rune {
 // Skips a single line comment. This is a comment that starts with // and ends with a isNewLine.
 // This function will increment the current line number.
 func (l *Lexer) skipSingleLineComment() {
-	for l.ch != '\n' && l.ch != 0 {
+	for !isNewLine(l.ch) && l.ch != 0 {
 		l.readChar()
 	}
 	l.skipWhitespace()
@@ -358,10 +390,16 @@ func (l *Lexer) skipSingleLineComment() {
 // Skips a multiline comment. This is a comment that starts with /* and ends with */.
 // This function will increment the current line number.
 func (l *Lexer) skipMultiLineComment() {
+	start := token.Position{Line: l.prevLine, ColFrom: l.prevCol, LineTo: l.prevLine, ColTo: l.prevCol + 2}
+	l.readChar()
+	l.readChar()
 	foundEndOfComment := false
 	for !foundEndOfComment {
 		if l.ch == 0 {
-			foundEndOfComment = true
+			l.errors = append(l.errors, newSharkError(exception.SharkErrorEOF, nil,
+				"Close the block comment with */", exception.NewSharkErrorCause("Unterminated block comment", start)))
+			l.registerPosition()
+			return
 		}
 		if isNewLine(l.ch) {
 			l.registerPosition()
@@ -370,6 +408,7 @@ func (l *Lexer) skipMultiLineComment() {
 		if l.ch == '*' && l.peekChar() == '/' {
 			foundEndOfComment = true
 			l.readChar()
+			l.registerPosition()
 		}
 		l.readChar()
 	}
@@ -379,6 +418,9 @@ func (l *Lexer) skipMultiLineComment() {
 // Registers a newline position. This function will increment the current line number
 // and reset the current column number.
 func (l *Lexer) registerNewlinePosition() {
+	if l.ch == '\r' && l.peekChar() == '\n' {
+		return
+	}
 	l.curLine++
 	l.curCol = 1
 }

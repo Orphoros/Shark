@@ -31,6 +31,7 @@ type CompilationScope struct {
 	instructions        code.Instructions
 	lastInstruction     EmittedInstruction
 	previousInstruction EmittedInstruction
+	returnExpected      types.ISharkType
 }
 
 func New(upToPos ...token.Position) *Compiler {
@@ -137,9 +138,6 @@ func (c *Compiler) Compile(node ast.Node) (*exception.SharkError, bool) {
 		}
 	case *ast.InfixExpression:
 		if node.Operator == "<" {
-			if err, stopped := c.Compile(node.Right); err != nil || stopped {
-				return err, stopped
-			}
 			if err, stopped := c.Compile(node.Left); err != nil || stopped {
 				return err, stopped
 			}
@@ -149,16 +147,52 @@ func (c *Compiler) Compile(node ast.Node) (*exception.SharkError, bool) {
 					exception.NewSharkErrorCause(fmt.Sprintf("Cannot use type '%s' for left value comparison", c.lastCompiledType.SharkTypeString()), node.Token.Pos),
 				), false
 			}
-			c.emit(types.TSharkBool{}, code.OpGreaterThan)
-			return nil, false
-		} else if node.Operator == "<=" {
 			if err, stopped := c.Compile(node.Right); err != nil || stopped {
 				return err, stopped
 			}
+			c.emit(types.TSharkBool{}, code.OpLessThan)
+			return nil, false
+		} else if node.Operator == "<=" {
 			if err, stopped := c.Compile(node.Left); err != nil || stopped {
 				return err, stopped
 			}
-			c.emit(types.TSharkBool{}, code.OpGreaterThanEqual)
+			if err, stopped := c.Compile(node.Right); err != nil || stopped {
+				return err, stopped
+			}
+			c.emit(types.TSharkBool{}, code.OpLessThanEqual)
+			return nil, false
+		}
+		if node.Operator == "&&" || node.Operator == "||" {
+			if err, stopped := c.Compile(node.Left); err != nil || stopped {
+				return err, stopped
+			}
+			if node.Operator == "&&" {
+				c.emit(types.TSharkBool{}, code.OpTrue)
+				c.emit(types.TSharkBool{}, code.OpAnd)
+				branch := c.emit(types.TSharkBool{}, code.OpJumpNotTruthy, 9999)
+				if err, stopped := c.Compile(node.Right); err != nil || stopped {
+					return err, stopped
+				}
+				c.emit(types.TSharkBool{}, code.OpTrue)
+				c.emit(types.TSharkBool{}, code.OpAnd)
+				done := c.emit(types.TSharkBool{}, code.OpJump, 9999)
+				c.changeOperand(branch, len(c.currentInstructions()))
+				c.emit(types.TSharkBool{}, code.OpFalse)
+				c.changeOperand(done, len(c.currentInstructions()))
+			} else {
+				c.emit(types.TSharkBool{}, code.OpFalse)
+				c.emit(types.TSharkBool{}, code.OpOr)
+				branch := c.emit(types.TSharkBool{}, code.OpJumpNotTruthy, 9999)
+				c.emit(types.TSharkBool{}, code.OpTrue)
+				done := c.emit(types.TSharkBool{}, code.OpJump, 9999)
+				c.changeOperand(branch, len(c.currentInstructions()))
+				if err, stopped := c.Compile(node.Right); err != nil || stopped {
+					return err, stopped
+				}
+				c.emit(types.TSharkBool{}, code.OpFalse)
+				c.emit(types.TSharkBool{}, code.OpOr)
+				c.changeOperand(done, len(c.currentInstructions()))
+			}
 			return nil, false
 		}
 		if node.Operator != "=" &&
@@ -281,10 +315,6 @@ func (c *Compiler) Compile(node ast.Node) (*exception.SharkError, bool) {
 			c.emit(types.TSharkBool{}, code.OpGreaterThan)
 		case ">=":
 			c.emit(types.TSharkBool{}, code.OpGreaterThanEqual)
-		case "&&":
-			c.emit(types.TSharkBool{}, code.OpAnd)
-		case "||":
-			c.emit(types.TSharkBool{}, code.OpOr)
 		default:
 			return newSharkError(exception.SharkErrorUnknownOperator, node.Operator,
 				"Try using an other operator, such as '&&' or '+'",
@@ -382,38 +412,42 @@ func (c *Compiler) Compile(node ast.Node) (*exception.SharkError, bool) {
 		}
 		jumpNotTruthyPos := c.emit(types.TSharkAny{}, code.OpJumpNotTruthy, 9999)
 
+		consequenceStart := len(c.currentInstructions())
 		if err, stopped := c.Compile(node.Consequence); err != nil || stopped {
 			return err, stopped
 		}
 
-		if c.lastInstructionIs(code.OpPop) {
-			c.removeLastPop()
-		}
-
-		if c.lastInstructionIs(code.OpSetGlobal) || c.lastInstructionIs(code.OpSetLocal) || len(node.Consequence.Statements) == 0 {
-			c.emit(types.TSharkNull{}, code.OpNull)
-		}
+		consequenceType, consequenceReturns := c.finishConditionalBranch(len(c.currentInstructions()) == consequenceStart)
 
 		jumpPos := c.emit(types.TSharkAny{}, code.OpJump, 9999)
 
 		afterConsequencePos := len(c.currentInstructions())
 		c.changeOperand(jumpNotTruthyPos, afterConsequencePos)
 
+		var alternativeType types.ISharkType
+		var alternativeReturns bool
 		if node.Alternative == nil || len(node.Alternative.Statements) == 0 {
 			c.emit(types.TSharkNull{}, code.OpNull)
+			alternativeType = types.TSharkNull{}
 		} else {
+			alternativeStart := len(c.currentInstructions())
 			if err, stopped := c.Compile(node.Alternative); err != nil || stopped {
 				return err, stopped
 			}
-			if c.lastInstructionIs(code.OpPop) {
-				c.removeLastPop()
-			}
-			if c.lastInstructionIs(code.OpSetGlobal) || c.lastInstructionIs(code.OpSetLocal) {
-				c.emit(types.TSharkNull{}, code.OpNull)
-			}
+			alternativeType, alternativeReturns = c.finishConditionalBranch(len(c.currentInstructions()) == alternativeStart)
 		}
 		afterAlternativePos := len(c.currentInstructions())
 		c.changeOperand(jumpPos, afterAlternativePos)
+		switch {
+		case consequenceReturns:
+			c.lastCompiledType = alternativeType
+		case alternativeReturns:
+			c.lastCompiledType = consequenceType
+		case compatibleReturnType(consequenceType, alternativeType) && compatibleReturnType(alternativeType, consequenceType):
+			c.lastCompiledType = consequenceType
+		default:
+			c.lastCompiledType = types.TSharkAny{}
+		}
 	case *ast.WhileStatement:
 		//FIXME: No new scope is created for block statements inside "while"
 		conditionPos := len(c.currentInstructions())
@@ -425,10 +459,6 @@ func (c *Compiler) Compile(node ast.Node) (*exception.SharkError, bool) {
 
 		if err, stopped := c.Compile(node.Body); err != nil || stopped {
 			return err, stopped
-		}
-
-		if c.lastInstructionIs(code.OpPop) {
-			c.removeLastPop()
 		}
 
 		c.emit(types.TSharkNull{}, code.OpJump, conditionPos)
@@ -486,7 +516,7 @@ func (c *Compiler) Compile(node ast.Node) (*exception.SharkError, bool) {
 					exception.NewSharkErrorCause("Variable not found for tuple deconstruction", node.Token.Pos),
 				), false
 			}
-			if !symbol.ObjType.Is(types.TSharkTuple{}) {
+			if _, ok := symbol.ObjType.(types.TSharkTuple); !ok {
 				return newSharkError(exception.SharkErrorTypeMismatch, symbol.ObjType.SharkTypeString(),
 					"Use a tuple for tuple deconstruction",
 					exception.NewSharkErrorCause(fmt.Sprintf("Cannot deconstruct type '%s'", symbol.ObjType.SharkTypeString()), node.Token.Pos),
@@ -498,13 +528,19 @@ func (c *Compiler) Compile(node ast.Node) (*exception.SharkError, bool) {
 			if err, stopped := c.Compile(node.Value); err != nil || stopped {
 				return err, stopped
 			}
-			if !c.lastCompiledType.Is(types.TSharkTuple{}) {
+			if _, ok := c.lastCompiledType.(types.TSharkTuple); !ok {
 				return newSharkError(exception.SharkErrorTypeMismatch, c.lastCompiledType.SharkTypeString(),
 					"Use a tuple for tuple deconstruction",
 					exception.NewSharkErrorCause(fmt.Sprintf("Cannot deconstruct type '%s'", c.lastCompiledType.SharkTypeString()), node.Token.Pos),
 				), false
 			}
 			tupleType = c.lastCompiledType.(types.TSharkTuple)
+		}
+		if len(node.Names) != len(tupleType.Collection) {
+			return newSharkError(exception.SharkErrorTypeMismatch, tupleType.SharkTypeString(),
+				"Match the number of tuple elements and bindings",
+				exception.NewSharkErrorCause(fmt.Sprintf("Expected %d bindings, got %d", len(tupleType.Collection), len(node.Names)), node.Token.Pos),
+			), false
 		}
 		c.emit(c.lastCompiledType, code.OpTupleDeconstruct, len(node.Names))
 		for i, name := range node.Names {
@@ -604,6 +640,19 @@ func (c *Compiler) Compile(node ast.Node) (*exception.SharkError, bool) {
 			return err, stopped
 		}
 
+		switch collection := indexValueType.(type) {
+		case types.TSharkArray:
+			indexValueType = collection.Collection
+		case types.TSharkHashMap:
+			indexValueType = collection.Collects
+		case types.TSharkString:
+			indexValueType = types.TSharkString{}
+		default:
+			indexValueType = types.TSharkAny{}
+		}
+		if indexValueType == nil {
+			indexValueType = types.TSharkAny{}
+		}
 		c.emit(indexValueType, code.OpIndex)
 	case *ast.IndexAssignExpression:
 		if err, stopped := c.Compile(node.Value); err != nil || stopped {
@@ -641,7 +690,15 @@ func (c *Compiler) Compile(node ast.Node) (*exception.SharkError, bool) {
 		numDefaults := 0
 		isOptionalsActive := false
 		var paramTypes []types.ISharkType
+		seenParameters := make(map[string]bool)
 		for _, param := range node.Parameters {
+			if seenParameters[param.Value] {
+				return newSharkError(exception.SharkErrorDuplicateIdentifier, param.Value,
+					"Give each parameter a unique name",
+					exception.NewSharkErrorCause("Duplicate parameter", param.Token.Pos),
+				), false
+			}
+			seenParameters[param.Value] = true
 			if param.DefaultValue != nil {
 				isOptionalsActive = true
 				numDefaults++
@@ -689,6 +746,7 @@ func (c *Compiler) Compile(node ast.Node) (*exception.SharkError, bool) {
 		} else {
 			returnType = types.TSharkAny{}
 		}
+		c.scopes[c.scopeIndex].returnExpected = c.resolveType(returnType)
 		funcType := types.TSharkFuncType{ArgsList: paramTypes, ReturnT: returnType}
 		c.symbolTable.DefineFunctionName(node.Name, funcType, &node.Token.Pos)
 
@@ -696,9 +754,10 @@ func (c *Compiler) Compile(node ast.Node) (*exception.SharkError, bool) {
 			return err, stopped
 		}
 
-		// TODO: Check if the function's returned type is the same as the defined type
-
 		if c.lastInstructionIs(code.OpPop) {
+			if err := c.checkReturnContract(c.lastCompiledType, node.Token.Pos); err != nil {
+				return err, false
+			}
 			c.replaceLastPopWithReturn()
 		}
 		if !c.lastInstructionIs(code.OpReturnValue) {
@@ -731,6 +790,9 @@ func (c *Compiler) Compile(node ast.Node) (*exception.SharkError, bool) {
 			return err, stopped
 		}
 
+		if err := c.checkReturnContract(c.lastCompiledType, node.Token.Pos); err != nil {
+			return err, false
+		}
 		c.emit(c.lastCompiledType, code.OpReturnValue)
 	case *ast.TypeDefinition:
 		c.registerCustomType(node.Name, node.BaseType)

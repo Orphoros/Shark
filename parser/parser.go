@@ -13,7 +13,8 @@ const (
 	_           int = iota
 	LOWEST          // Shark precedence: lowest precedence
 	ASSIGN          // Shark precedence: = or += or -= or /= or *=
-	COND            // Shark precedence: AND or OR
+	COND            // Shark precedence: OR
+	ANDCOND         // Shark precedence: AND
 	EQUALS          // Shark precedence: ==
 	LESSGREATER     // Shark precedence: > or < or >= or <=
 	SUM             // Shark precedence: + or -
@@ -31,14 +32,14 @@ var precedence = map[token.Type]int{
 	token.PLUS_EQ:     ASSIGN,
 	token.MIN_EQ:      ASSIGN,
 	token.DIV_EQ:      ASSIGN,
-	token.MUL_EQ:      POWER,
+	token.MUL_EQ:      ASSIGN,
 	token.EQ:          EQUALS,
 	token.NOT_EQ:      EQUALS,
 	token.LT:          LESSGREATER,
 	token.GT:          LESSGREATER,
 	token.LTE:         LESSGREATER,
 	token.GTE:         LESSGREATER,
-	token.AND:         COND,
+	token.AND:         ANDCOND,
 	token.OR:          COND,
 	token.POW:         POWER,
 	token.PLUS:        SUM,

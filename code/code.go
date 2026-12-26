@@ -168,7 +168,18 @@ func (ins Instructions) String() string {
 			if _, err := fmt.Fprintf(&out, "ERROR: %s\n", err); err != nil {
 				return ""
 			}
-			continue
+			break
+		}
+
+		width := 0
+		for _, w := range def.OperandWidths {
+			width += w
+		}
+		if width > len(ins)-i-1 {
+			if _, err := fmt.Fprintf(&out, "%04d ERROR: truncated %s\n", i, def.Name); err != nil {
+				return ""
+			}
+			break
 		}
 
 		operands, read := ReadOperands(def, ins[i+1:])
