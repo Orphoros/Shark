@@ -1595,7 +1595,7 @@ func regressionInstructions(parts ...[]byte) code.Instructions {
 	return result
 }
 
-func TestBugfixDefaultFrameReuse(t *testing.T) {
+func TestDefaultFrameReuse(t *testing.T) {
 	tests := []struct {
 		name          string
 		first, second []int
@@ -1637,7 +1637,7 @@ func TestBugfixDefaultFrameReuse(t *testing.T) {
 	}
 }
 
-func TestBugfixCacheEligibility(t *testing.T) {
+func TestCacheEligibility(t *testing.T) {
 	tests := []struct {
 		name       string
 		ins        code.Instructions
@@ -1666,7 +1666,7 @@ func TestBugfixCacheEligibility(t *testing.T) {
 	}
 }
 
-func TestBugfixCallLocalBounds(t *testing.T) {
+func TestCallLocalBounds(t *testing.T) {
 	tests := []struct {
 		name                            string
 		locals, params, defaults, stack int
@@ -1689,7 +1689,7 @@ func TestBugfixCallLocalBounds(t *testing.T) {
 	}
 }
 
-func TestBugfixCoreVMBytecode(t *testing.T) {
+func TestCoreVMBytecode(t *testing.T) {
 	intObj := func(n int64) object.Object { return &object.Int64{Value: n} }
 	m := code.Make
 	closure := &object.CompiledFunction{NumLocals: 1, NumParameters: 1, Instructions: regressionInstructions(m(code.OpGetFree, 0), m(code.OpGetLocal, 0), m(code.OpAdd), m(code.OpReturnValue))}
