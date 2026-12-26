@@ -70,3 +70,30 @@ func TestRegressionBytecodeRejectMalformed(t *testing.T) {
 		})
 	}
 }
+
+func TestPayloadBounds(t *testing.T) {
+	var v Version
+	original, err := (&Bytecode{Instructions: code.Instructions{byte(code.OpTrue)}}).ToObj(BcTypeNormal, v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	offset := len(magicNumber) + binary.Size(v) + binary.Size(BcTypeNormal)
+	length := uint64(len(original) - offset - 8)
+	tests := []struct {
+		name      string
+		size      uint64
+		wantError bool
+	}{
+		{"exact length", length, false}, {"one beyond available", length + 1, true}, {"negative length", ^uint64(0), true}, {"max positive length", 1<<63 - 1, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			data := append(ObjCode(nil), original...)
+			binary.BigEndian.PutUint64(data[offset:], tt.size)
+			_, err := FromBytes(data)
+			if (err != nil) != tt.wantError {
+				t.Fatalf("err=%v, want error=%v", err, tt.wantError)
+			}
+		})
+	}
+}

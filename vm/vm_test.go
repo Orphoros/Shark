@@ -1533,6 +1533,155 @@ func TestRegressionVMCacheClosureIdentity(t *testing.T) {
 	}
 }
 
+func bugfixInstructions(parts ...[]byte) code.Instructions {
+	var result code.Instructions
+	for _, part := range parts {
+		result = append(result, part...)
+	}
+	return result
+}
+
+func TestBugfixDefaultFrameReuse(t *testing.T) {
+	tests := []struct {
+		name          string
+		first, second []int
+		want          int64
+	}{
+		{"both supplied then omitted", []int{7, 8}, nil, 23},
+		{"both supplied then one supplied", []int{7, 8}, []int{4}, 43},
+		{"omitted then both supplied", nil, []int{7, 8}, 78},
+		{"one supplied then omitted", []int{9}, nil, 23},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Function: f(x=2,y=3) { return x*10+y }
+			fn := &object.CompiledFunction{NumLocals: 2, NumParameters: 2, NumDefaults: 2, Instructions: bugfixInstructions(
+				code.Make(code.OpConstant, 0), code.Make(code.OpSetLocalDefault, 0), code.Make(code.OpConstant, 1), code.Make(code.OpSetLocalDefault, 1),
+				code.Make(code.OpGetLocal, 0), code.Make(code.OpConstant, 2), code.Make(code.OpMul), code.Make(code.OpGetLocal, 1), code.Make(code.OpAdd), code.Make(code.OpReturnValue))}
+			constants := []object.Object{&object.Int64{Value: 2}, &object.Int64{Value: 3}, &object.Int64{Value: 10}, fn}
+			ins := bugfixInstructions(code.Make(code.OpClosure, 3, 0), code.Make(code.OpSetGlobal, 0))
+			for _, args := range [][]int{tt.first, tt.second} {
+				ins = append(ins, code.Make(code.OpGetGlobal, 0)...)
+				for _, arg := range args {
+					constants = append(constants, &object.Int64{Value: int64(arg)})
+					ins = append(ins, code.Make(code.OpConstant, len(constants)-1)...)
+				}
+				ins = append(ins, bugfixInstructions(code.Make(code.OpCall, len(args)), code.Make(code.OpPop))...)
+			}
+			m := NewDefault(&bytecode.Bytecode{Instructions: ins, Constants: constants})
+			if err := m.Run(); err != nil {
+				t.Fatalf("runtime: %+v", err)
+			}
+			got, ok := m.LastPoppedStackElem().(*object.Int64)
+			if !ok || got.Value != tt.want {
+				t.Fatalf("got %v, want %d", got, tt.want)
+			}
+			if m.sp != 0 || m.framesIndex != 1 {
+				t.Errorf("unbalanced stack=%d frames=%d", m.sp, m.framesIndex)
+			}
+		})
+	}
+}
+
+func TestBugfixCacheEligibility(t *testing.T) {
+	tests := []struct {
+		name       string
+		ins        code.Instructions
+		free, args []object.Object
+		want       bool
+	}{
+		{"pure scalar", bugfixInstructions(code.Make(code.OpGetLocal, 0), code.Make(code.OpReturnValue)), nil, []object.Object{&object.Int64{Value: 1}}, true},
+		{"captured value", bugfixInstructions(code.Make(code.OpGetFree, 0), code.Make(code.OpReturnValue)), []object.Object{&object.Int64{Value: 1}}, nil, false},
+		{"global read", bugfixInstructions(code.Make(code.OpGetGlobal, 0), code.Make(code.OpReturnValue)), nil, nil, false},
+		{"global write", bugfixInstructions(code.Make(code.OpTrue), code.Make(code.OpSetGlobal, 0), code.Make(code.OpReturn)), nil, nil, false},
+		{"mutable result", bugfixInstructions(code.Make(code.OpArray, 0), code.Make(code.OpReturnValue)), nil, nil, false},
+		{"mutable argument", bugfixInstructions(code.Make(code.OpGetLocal, 0), code.Make(code.OpReturnValue)), nil, []object.Object{&object.Array{}}, false},
+		{"builtin call", bugfixInstructions(code.Make(code.OpGetBuiltin, 1), code.Make(code.OpCall, 0), code.Make(code.OpReturnValue)), nil, nil, false},
+		{"self recursion", bugfixInstructions(code.Make(code.OpCurrentClosure), code.Make(code.OpGetLocal, 0), code.Make(code.OpCall, 1), code.Make(code.OpReturnValue)), nil, []object.Object{&object.Int64{Value: 1}}, true},
+		{"truncated instruction", code.Instructions{byte(code.OpConstant)}, nil, nil, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := NewDefault(&bytecode.Bytecode{})
+			fn := &object.Closure{Fn: &object.CompiledFunction{Instructions: tt.ins, NumLocals: len(tt.args), NumParameters: len(tt.args)}, Free: tt.free}
+			key, ok := m.createCacheKey(fn, tt.args)
+			if ok != tt.want || (ok && key == "") {
+				t.Errorf("cacheable=%v key=%q, want %v", ok, key, tt.want)
+			}
+		})
+	}
+}
+
+func TestBugfixCallLocalBounds(t *testing.T) {
+	tests := []struct {
+		name                            string
+		locals, params, defaults, stack int
+	}{
+		{"locals exceed stack", 100, 0, 0, 8},
+		{"negative locals", -1, 0, 0, 8},
+		{"defaults exceed parameters", 0, 0, 1, 8},
+		{"function missing return", 0, 0, 0, 8},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fn := &object.CompiledFunction{NumLocals: tt.locals, NumParameters: tt.params, NumDefaults: tt.defaults}
+			bc := &bytecode.Bytecode{Constants: []object.Object{fn}, Instructions: bugfixInstructions(code.Make(code.OpClosure, 0, 0), code.Make(code.OpCall, 0), code.Make(code.OpPop))}
+			conf := config.NewDefaultVmConf()
+			conf.StackSize = tt.stack
+			if err := New(bc, &conf).Run(); err == nil {
+				t.Fatal("expected controlled runtime failure")
+			}
+		})
+	}
+}
+
+func TestBugfixCoreVMBytecode(t *testing.T) {
+	intObj := func(n int64) object.Object { return &object.Int64{Value: n} }
+	m := code.Make
+	closure := &object.CompiledFunction{NumLocals: 1, NumParameters: 1, Instructions: bugfixInstructions(m(code.OpGetFree, 0), m(code.OpGetLocal, 0), m(code.OpAdd), m(code.OpReturnValue))}
+	readGlobal := &object.CompiledFunction{Instructions: bugfixInstructions(m(code.OpGetGlobal, 0), m(code.OpReturnValue))}
+	incrementGlobal := &object.CompiledFunction{Instructions: bugfixInstructions(m(code.OpIncrementGlobal, 0), m(code.OpGetGlobal, 0), m(code.OpReturnValue))}
+	tests := []struct {
+		name         string
+		constants    []object.Object
+		instructions code.Instructions
+		want         int64
+	}{
+		{"closures with different captures", []object.Object{intObj(10), intObj(20), intObj(1), intObj(100), closure}, bugfixInstructions(
+			m(code.OpConstant, 0), m(code.OpClosure, 4, 1), m(code.OpSetGlobal, 0),
+			m(code.OpConstant, 1), m(code.OpClosure, 4, 1), m(code.OpSetGlobal, 1),
+			m(code.OpGetGlobal, 0), m(code.OpConstant, 2), m(code.OpCall, 1), m(code.OpConstant, 3), m(code.OpMul),
+			m(code.OpGetGlobal, 1), m(code.OpConstant, 2), m(code.OpCall, 1), m(code.OpAdd), m(code.OpPop)), 1121},
+		{"global change invalidates result", []object.Object{intObj(10), intObj(20), readGlobal}, bugfixInstructions(
+			m(code.OpConstant, 0), m(code.OpSetGlobal, 0), m(code.OpClosure, 2, 0), m(code.OpSetGlobal, 1),
+			m(code.OpGetGlobal, 1), m(code.OpCall, 0), m(code.OpPop), m(code.OpConstant, 1), m(code.OpSetGlobal, 0),
+			m(code.OpGetGlobal, 1), m(code.OpCall, 0), m(code.OpPop)), 20},
+		{"repeated calls preserve side effects", []object.Object{intObj(0), incrementGlobal}, bugfixInstructions(
+			m(code.OpConstant, 0), m(code.OpSetGlobal, 0), m(code.OpClosure, 1, 0), m(code.OpSetGlobal, 1),
+			m(code.OpGetGlobal, 1), m(code.OpCall, 0), m(code.OpPop), m(code.OpGetGlobal, 1), m(code.OpCall, 0), m(code.OpPop),
+			m(code.OpGetGlobal, 0), m(code.OpPop)), 2},
+		{"twenty loop iterations balance stack", []object.Object{intObj(0), intObj(20)}, bugfixInstructions(
+			m(code.OpConstant, 0), m(code.OpSetGlobal, 0), m(code.OpGetGlobal, 0), m(code.OpConstant, 1), m(code.OpLessThan),
+			m(code.OpJumpNotTruthy, 26), m(code.OpGetGlobal, 0), m(code.OpIncrementGlobal, 0), m(code.OpPop), m(code.OpJump, 6),
+			m(code.OpGetGlobal, 0), m(code.OpPop)), 20},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			machine := NewDefault(&bytecode.Bytecode{Constants: tt.constants, Instructions: tt.instructions})
+			if err := machine.Run(); err != nil {
+				t.Fatalf("runtime error: %+v", err)
+			}
+			got, ok := machine.LastPoppedStackElem().(*object.Int64)
+			if !ok || got.Value != tt.want {
+				t.Fatalf("got %v, want %d", got, tt.want)
+			}
+			if machine.sp != 0 || machine.framesIndex != 1 {
+				t.Errorf("unbalanced stack=%d frames=%d", machine.sp, machine.framesIndex)
+			}
+		})
+	}
+}
+
 func parse(input string) *ast.Program {
 	l := lexer.New(&input)
 	p := parser.New(l)

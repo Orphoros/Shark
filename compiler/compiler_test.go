@@ -1645,6 +1645,65 @@ func TestRegressionCompilerInstructions(t *testing.T) {
 	}
 }
 
+func TestTupleMutability(t *testing.T) {
+	tests := []struct {
+		name, input string
+		wantError   bool
+	}{
+		{"first marked mutable", "let (mut a, b, c) = (1, 2, 3); a = 4;", false},
+		{"middle not marked", "let (mut a, b, c) = (1, 2, 3); b = 4;", true},
+		{"last not marked", "let (a, mut b, c) = (1, 2, 3); c++;", true},
+		{"last marked mutable", "let (a, b, mut c) = (1, 2, 3); c++;", false},
+		{"independent flags", "let (mut a, b, mut c) = (1, 2, 3); a++; c++;", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := parser.New(lexer.New(&tt.input))
+			prog := p.ParseProgram()
+			if len(p.Errors()) != 0 {
+				t.Fatalf("unexpected parser diagnostics: %+v", p.Errors())
+			}
+			err, stopped := New().Compile(prog)
+			if stopped || (err != nil) != tt.wantError {
+				t.Fatalf("err=%+v stopped=%v; want error=%v", err, stopped, tt.wantError)
+			}
+			if err != nil && err.ErrCode != exception.SharkErrorImmutableValue {
+				t.Errorf("want immutable diagnostic, got %+v", err)
+			}
+		})
+	}
+}
+
+func TestTypedReturnContract(t *testing.T) {
+	tests := []struct {
+		name, input string
+		wantError   bool
+	}{
+		{"valid implicit", `let f = (): i64 => { 1; };`, false},
+		{"valid explicit", `let f = (): i64 => { return 1; };`, false},
+		{"valid indexed return", `let f = (): i64 => { [1,2][0]; };`, false},
+		{"bad explicit branch", `let f = (a: bool): i64 => { if (a) { return "x"; }; return 1; };`, true},
+		{"valid conditional", `let f = (a: bool): i64 => { if (a) { 1; } else { 2; }; };`, false},
+		{"wrong implicit bool", `let f = (): bool => { 1; };`, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := parser.New(lexer.New(&tt.input))
+			prog := p.ParseProgram()
+			if len(p.Errors()) != 0 {
+				t.Fatalf("unexpected parser diagnostics: %+v", p.Errors())
+			}
+			err, stopped := New().Compile(prog)
+			if stopped || (err != nil) != tt.wantError {
+				t.Fatalf("err=%+v stopped=%v; want error=%v", err, stopped, tt.wantError)
+			}
+			if err != nil && err.ErrCode != exception.SharkErrorTypeMismatch {
+				t.Errorf("want type mismatch, got %+v", err)
+			}
+		})
+	}
+}
+
 func TestRegressionCompilerDiagnostics(t *testing.T) {
 	tests := []struct {
 		name, input string

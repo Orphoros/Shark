@@ -1,7 +1,6 @@
 package code
 
 import (
-	"bytes"
 	"context"
 	"os"
 	"os/exec"
@@ -58,12 +57,21 @@ func TestMake(t *testing.T) {
 			{OpSetLocalDefault, []int{255}, []byte{byte(OpSetLocalDefault), 255}},
 			{OpRange, []int{}, []byte{byte(OpRange)}},
 			{OpSpread, []int{}, []byte{byte(OpSpread)}},
+			{OpRange, nil, []byte{byte(OpRange)}},
+			{OpCall, []int{0}, []byte{byte(OpCall), 0}},
+			{OpConstant, []int{256}, []byte{byte(OpConstant), 1, 0}},
+			{OpConstant, []int{65535}, []byte{byte(OpConstant), 255, 255}},
+			{OpClosure, []int{65535, 255}, []byte{byte(OpClosure), 255, 255, 255}},
+			{OpTupleDeconstruct, []int{257}, []byte{43, 1, 1}},
+			{OpLessThan, []int{}, []byte{44}},
+			{OpLessThanEqual, []int{}, []byte{45}},
 		}
 
 		for _, tt := range tests {
 			instruction := Make(tt.op, tt.operands...)
 			if len(instruction) != len(tt.expected) {
 				t.Errorf("instruction has wrong length. want=%d, got=%d", len(tt.expected), len(instruction))
+				continue
 			}
 
 			for i, b := range tt.expected {
@@ -120,6 +128,8 @@ func TestInstructionString(t *testing.T) {
 			Make(OpSpread),
 			Make(OpTuple, 65534),
 			Make(OpTupleDeconstruct, 65534),
+			Make(OpLessThan),
+			Make(OpLessThanEqual),
 		}
 
 		expected := `0000 OpAdd
@@ -163,6 +173,8 @@ func TestInstructionString(t *testing.T) {
 0068 OpSpread
 0069 OpTuple 65534
 0072 OpTupleDeconstruct 65534
+0075 OpLessThan
+0076 OpLessThanEqual
 `
 
 		concatted := Instructions{}
@@ -173,6 +185,61 @@ func TestInstructionString(t *testing.T) {
 
 		if concatted.String() != expected {
 			t.Errorf("instructions wrongly formatted.\nwant=%q\ngot=%q", expected, concatted.String())
+		}
+	})
+
+	t.Run("should get the correct string representation of raw bytecode", func(t *testing.T) {
+		tests := []struct {
+			name string
+			ins  Instructions
+			want string
+		}{
+			{"empty", nil, ""},
+			{"mixed widths", Instructions{byte(OpClosure), 1, 2, 3, byte(OpCall), 255, byte(OpPop)}, "0000 OpClosure 258 3\n0004 OpCall 255\n0006 OpPop\n"},
+			{"tuple offsets", Instructions{byte(OpTuple), 0, 2, byte(OpTupleDeconstruct), 0, 2, byte(OpPop)}, "0000 OpTuple 2\n0003 OpTupleDeconstruct 2\n0006 OpPop\n"},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				if got := tt.ins.String(); got != tt.want {
+					t.Errorf("got %q want %q", got, tt.want)
+				}
+			})
+		}
+	})
+
+	t.Run("should report an error for malformed bytecode", func(t *testing.T) {
+		tests := []struct {
+			name string
+			ins  Instructions
+		}{
+			{"unknown", Instructions{255}}, {"truncated", Instructions{byte(OpConstant), 0}}, {"missing mixed operand", Instructions{byte(OpClosure), 0, 1}},
+		}
+		if name := os.Getenv("SHARK_REGRESSION_DISASSEMBLY_CHILD"); name != "" {
+			for _, tt := range tests {
+				if tt.name == name {
+					out := tt.ins.String()
+					if !strings.Contains(strings.ToLower(out), "error") {
+						t.Errorf("expected disassembly error, got %q", out)
+					}
+					return
+				}
+			}
+			t.Fatal("unknown child case")
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				defer cancel()
+				cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestInstructionString$/^should_report_an_error_for_malformed_bytecode$")
+				cmd.Env = append(os.Environ(), "SHARK_REGRESSION_DISASSEMBLY_CHILD="+tt.name, "GOMEMLIMIT=32MiB")
+				out, err := cmd.CombinedOutput()
+				if ctx.Err() != nil {
+					t.Fatal("disassembler did not terminate for malformed bytecode")
+				}
+				if err != nil {
+					t.Fatalf("child failed: %v\n%s", err, out)
+				}
+			})
 		}
 	})
 }
@@ -201,6 +268,14 @@ func TestReadOperands(t *testing.T) {
 			{OpDecrementGlobal, []int{65534}, 2},
 			{OpDecrementLocal, []int{255}, 1},
 			{OpSetLocalDefault, []int{255}, 1},
+			{OpRange, nil, 0},
+			{OpCall, []int{0}, 1},
+			{OpConstant, []int{256}, 2},
+			{OpConstant, []int{65535}, 2},
+			{OpClosure, []int{65535, 255}, 3},
+			{OpTupleDeconstruct, []int{257}, 2},
+			{OpLessThan, nil, 0},
+			{OpLessThanEqual, nil, 0},
 		}
 
 		for _, tt := range tests {
@@ -216,6 +291,10 @@ func TestReadOperands(t *testing.T) {
 				t.Fatalf("wrong number of bytes read. want=%d, got=%d", tt.bytesRead, n)
 			}
 
+			if len(operandsRead) != len(tt.operands) {
+				t.Fatalf("wrong number of operands read. want=%d, got=%d", len(tt.operands), len(operandsRead))
+			}
+
 			for i, want := range tt.operands {
 				if operandsRead[i] != want {
 					t.Errorf("wrong operand at position %d. want=%d, got=%d", i, want, operandsRead[i])
@@ -223,97 +302,4 @@ func TestReadOperands(t *testing.T) {
 			}
 		}
 	})
-}
-
-func TestRegressionCodeOperandBoundaries(t *testing.T) {
-	tests := []struct {
-		name string
-		op   Opcode
-		args []int
-		want []byte
-	}{
-		{"zero width", OpRange, nil, []byte{byte(OpRange)}},
-		{"one byte zero", OpCall, []int{0}, []byte{byte(OpCall), 0}},
-		{"one byte max", OpCall, []int{255}, []byte{byte(OpCall), 255}},
-		{"two bytes 256", OpConstant, []int{256}, []byte{byte(OpConstant), 1, 0}},
-		{"two bytes max", OpConstant, []int{65535}, []byte{byte(OpConstant), 255, 255}},
-		{"mixed widths max", OpClosure, []int{65535, 255}, []byte{byte(OpClosure), 255, 255, 255}},
-		{"tuple deconstruct", OpTupleDeconstruct, []int{257}, []byte{byte(OpTupleDeconstruct), 1, 1}},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := Make(tt.op, tt.args...)
-			if !bytes.Equal(got, tt.want) {
-				t.Fatalf("encoded %v want %v", got, tt.want)
-			}
-			def, err := Lookup(byte(tt.op))
-			if err != nil {
-				t.Fatal(err)
-			}
-			decoded, n := ReadOperands(def, got[1:])
-			if n != len(got)-1 || len(decoded) != len(tt.args) {
-				t.Fatalf("bad operand count/width: %v %d", decoded, n)
-			}
-			for i, w := range tt.args {
-				if decoded[i] != w {
-					t.Errorf("operand %d=%d want %d", i, decoded[i], w)
-				}
-			}
-		})
-	}
-}
-
-func TestRegressionCodeDisassembly(t *testing.T) {
-	tests := []struct {
-		name string
-		ins  Instructions
-		want string
-	}{
-		{"empty", nil, ""},
-		{"mixed widths", Instructions{byte(OpClosure), 1, 2, 3, byte(OpCall), 255, byte(OpPop)}, "0000 OpClosure 258 3\n0004 OpCall 255\n0006 OpPop\n"},
-		{"tuple offsets", Instructions{byte(OpTuple), 0, 2, byte(OpTupleDeconstruct), 0, 2, byte(OpPop)}, "0000 OpTuple 2\n0003 OpTupleDeconstruct 2\n0006 OpPop\n"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := tt.ins.String(); got != tt.want {
-				t.Errorf("got %q want %q", got, tt.want)
-			}
-		})
-	}
-}
-
-func TestRegressionCodeMalformedDisassembly(t *testing.T) {
-	tests := []struct {
-		name string
-		ins  Instructions
-	}{
-		{"unknown", Instructions{255}}, {"truncated", Instructions{byte(OpConstant), 0}}, {"missing mixed operand", Instructions{byte(OpClosure), 0, 1}},
-	}
-	if name := os.Getenv("SHARK_REGRESSION_DISASSEMBLY_CHILD"); name != "" {
-		for _, tt := range tests {
-			if tt.name == name {
-				out := tt.ins.String()
-				if !strings.Contains(strings.ToLower(out), "error") {
-					t.Errorf("expected disassembly error, got %q", out)
-				}
-				return
-			}
-		}
-		t.Fatal("unknown child case")
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			defer cancel()
-			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestRegressionCodeMalformedDisassembly$")
-			cmd.Env = append(os.Environ(), "SHARK_REGRESSION_DISASSEMBLY_CHILD="+tt.name, "GOMEMLIMIT=32MiB")
-			out, err := cmd.CombinedOutput()
-			if ctx.Err() != nil {
-				t.Fatal("disassembler did not terminate for malformed bytecode")
-			}
-			if err != nil {
-				t.Fatalf("child failed: %v\n%s", err, out)
-			}
-		})
-	}
 }

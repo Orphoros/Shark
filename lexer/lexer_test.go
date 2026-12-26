@@ -766,3 +766,42 @@ func TestRegressionLexerLinePositions(t *testing.T) {
 		})
 	}
 }
+
+func TestCommentAndNumericBoundaries(t *testing.T) {
+	tests := []struct {
+		name, input string
+		wantError   bool
+		literal     string
+		line, col   int
+	}{
+		{"overlapping delimiters", "/*/", true, "", 0, 0},
+		{"empty delimiters", "/**/7", false, "7", 1, 5},
+		{"adjacent comments", "/**//**/7", false, "7", 1, 9},
+		{"comment CRLF", "/*a\r\nb*/7", false, "7", 2, 4},
+		{"line comment CR", "//a\r7", false, "7", 2, 1},
+		{"invalid base digit", "0b102", true, "", 0, 0},
+		{"missing base digits", "0x", true, "", 0, 0},
+		{"valid hex separator", "0xA_B", false, "0xAB", 1, 1},
+		{"double separator", "0o1__2", true, "", 0, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			l := New(&tt.input)
+			first := l.NextToken()
+			reached := first.Type == token.EOF
+			for i := 0; !reached && i < len(tt.input)+2; i++ {
+				reached = l.NextToken().Type == token.EOF
+			}
+			if !reached {
+				t.Fatal("lexer did not reach EOF")
+			}
+			errs := l.PopErrors()
+			if (len(errs) != 0) != tt.wantError {
+				t.Fatalf("errors=%+v, want error=%v", errs, tt.wantError)
+			}
+			if !tt.wantError && (first.Type != token.INT || first.Literal != tt.literal || first.Pos.Line != tt.line || first.Pos.ColFrom != tt.col) {
+				t.Errorf("unexpected token %+v", first)
+			}
+		})
+	}
+}
