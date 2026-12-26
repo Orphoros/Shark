@@ -25,6 +25,7 @@ const (
 	EOF         = "EOF"
 	IDENT       = "IDENT"
 	INT         = "INT"
+	DOUBLE      = "DOUBLE"
 	STRING      = "STRING"
 	ASSIGN      = "="
 	PLUS        = "+"
@@ -72,6 +73,7 @@ const (
 	MUTABLE     = "MUTABLE"
 	VAR         = "VAR"
 	T_I64       = "I64"
+	T_DOUBLE    = "DOUBLE_TYPE"
 	T_BOOL      = "BOOL"
 	T_ANY       = "ANY"
 	T_STRING    = "STRING"
@@ -94,6 +96,7 @@ var keywords = map[string]Type{
 	"mut":     MUTABLE,
 	"var":     VAR,
 	"i64":     T_I64,
+	"double":  T_DOUBLE,
 	"bool":    T_BOOL,
 	"any":     T_ANY,
 	"string":  T_STRING,

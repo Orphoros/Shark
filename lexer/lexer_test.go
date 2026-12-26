@@ -805,3 +805,40 @@ func TestCommentAndNumericBoundaries(t *testing.T) {
 		})
 	}
 }
+
+func TestDoubleTokens(t *testing.T) {
+	tests := []struct {
+		input    string
+		kinds    []token.Type
+		literals []string
+	}{
+		{"34.5385", []token.Type{token.DOUBLE}, []string{"34.5385"}},
+		{"0.0", []token.Type{token.DOUBLE}, []string{"0.0"}},
+		{"-1.25", []token.Type{token.MINUS, token.DOUBLE}, []string{"-", "1.25"}},
+		{"1_000.2_5", []token.Type{token.DOUBLE}, []string{"1000.25"}},
+		{"double", []token.Type{token.T_DOUBLE}, []string{"double"}},
+		{"doubleValue", []token.Type{token.IDENT}, []string{"doubleValue"}},
+		{"1..5", []token.Type{token.INT, token.RANGE, token.INT}, []string{"1", "..", "5"}},
+		{"1.25..5", []token.Type{token.DOUBLE, token.RANGE, token.INT}, []string{"1.25", "..", "5"}},
+		{"...1.25", []token.Type{token.SPREAD, token.DOUBLE}, []string{"...", "1.25"}},
+		{"0x12", []token.Type{token.INT}, []string{"0x12"}},
+		{"1.25+2.5", []token.Type{token.DOUBLE, token.PLUS, token.DOUBLE}, []string{"1.25", "+", "2.5"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.input, func(t *testing.T) {
+			l := New(&tt.input)
+			for i, kind := range tt.kinds {
+				tok := l.NextToken()
+				if tok.Type != kind || tok.Literal != tt.literals[i] {
+					t.Fatalf("token %d: want %s %q, got %+v", i, kind, tt.literals[i], tok)
+				}
+			}
+			if tok := l.NextToken(); tok.Type != token.EOF {
+				t.Fatalf("expected EOF, got %+v", tok)
+			}
+			if errs := l.PopErrors(); len(errs) != 0 {
+				t.Fatalf("unexpected lexer errors: %+v", errs)
+			}
+		})
+	}
+}

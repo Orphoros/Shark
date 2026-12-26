@@ -2,6 +2,7 @@ package vm
 
 import (
 	"fmt"
+	"math"
 	"shark/code"
 	"shark/object"
 )
@@ -10,6 +11,10 @@ import (
 // not a potentially colliding hash. Mutable collections never enter the cache.
 func cacheScalarKey(value object.Object) (string, bool) {
 	switch v := value.(type) {
+	case *object.Double:
+		if v != nil {
+			return fmt.Sprintf("d:%016x", math.Float64bits(v.Value)), true
+		}
 	case *object.Int64:
 		if v != nil {
 			return fmt.Sprintf("i:%d", v.Value), true

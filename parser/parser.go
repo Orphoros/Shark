@@ -90,6 +90,7 @@ func New(l *lexer.Lexer) *Parser {
 
 	p.registerPrefix(token.IDENT, p.parseIdentifier)
 	p.registerPrefix(token.INT, p.parseIntegerLiteral)
+	p.registerPrefix(token.DOUBLE, p.parseDoubleLiteral)
 	p.registerPrefix(token.BANG, p.parsePrefixExpression)
 	p.registerPrefix(token.MINUS, p.parsePrefixExpression)
 	p.registerPrefix(token.TRUE, p.parseBoolean)
@@ -211,6 +212,22 @@ func (p *Parser) peekError(t token.Type) {
 		suggestionMsg,
 		exception.NewSharkErrorCause(causeMsg, p.peekToken.Pos),
 	))
+}
+
+func (p *Parser) parseDoubleLiteral() ast.Expression {
+	lit := &ast.DoubleLiteral{Token: p.curToken}
+	value, err := strconv.ParseFloat(p.curToken.Literal, 64)
+	if err != nil {
+		p.errors = append(p.errors, newSharkError(exception.SharkErrorInvalidNumber, nil,
+			"Use a decimal number representable as a 64-bit double",
+			exception.NewSharkErrorCause(err.Error(), p.curToken.Pos),
+		))
+		return nil
+	}
+
+	lit.Value = value
+
+	return lit
 }
 
 func (p *Parser) parseIntegerLiteral() ast.Expression {

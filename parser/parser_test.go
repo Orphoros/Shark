@@ -5,6 +5,7 @@ import (
 	"shark/ast"
 	"shark/lexer"
 	"shark/types"
+	"strings"
 	"testing"
 )
 
@@ -1698,4 +1699,43 @@ func TestRegressionParserTupleBindingMutability(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDoubleLiterals(t *testing.T) {
+	tests := []struct {
+		input string
+		want  float64
+	}{
+		{"34.5385", 34.5385},
+		{"0.0", 0.0},
+		{"0.0000000000000001", 0.0000000000000001},
+		{"1_000.2_5", 1000.25},
+		{"9007199254740992.0", 9007199254740992.0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.input, func(t *testing.T) {
+			p := New(lexer.New(&tt.input))
+			program := p.ParseProgram()
+			if len(p.Errors()) != 0 || len(program.Statements) != 1 {
+				t.Fatalf("unexpected parse result: %+v, %+v", program, p.Errors())
+			}
+			stmt, ok := program.Statements[0].(*ast.ExpressionStatement)
+			if !ok {
+				t.Fatalf("expected expression statement, got %T", program.Statements[0])
+			}
+			lit, ok := stmt.Expression.(*ast.DoubleLiteral)
+			if !ok || lit.Value != tt.want {
+				t.Fatalf("expected double %v, got %+v", tt.want, stmt.Expression)
+			}
+		})
+	}
+	t.Run("should reject invalid doubles", func(t *testing.T) {
+		for _, input := range []string{"1.", ".5", "1.2.3", "1._2", "1.2__3", "1.2_", strings.Repeat("9", 310) + ".0"} {
+			p := New(lexer.New(&input))
+			p.ParseProgram()
+			if len(p.Errors()) == 0 {
+				t.Errorf("expected parser diagnostics for %q", input)
+			}
+		}
+	})
 }

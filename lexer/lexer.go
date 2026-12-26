@@ -197,6 +197,9 @@ func (l *Lexer) NextToken() token.Token {
 		} else if isDigit(l.ch) {
 			tok.Literal = l.readNumber()
 			tok.Type = token.INT
+			if strings.Contains(tok.Literal, ".") {
+				tok.Type = token.DOUBLE
+			}
 			tok.Pos = token.Position{Line: l.prevLine, ColFrom: l.prevCol, LineTo: l.curLine, ColTo: l.curCol}
 			l.registerPosition()
 			l.readChar()
@@ -247,6 +250,10 @@ func (l *Lexer) readNumber() string {
 			l.readChar()
 			str += string(l.ch)
 			digitCount++
+		} else if !prefixed && next == '.' && !strings.Contains(str, ".") &&
+			l.readPosition+1 < len(l.characters) && isDigit(l.characters[l.readPosition+1]) {
+			l.readChar()
+			str += string(l.ch)
 		} else if next == '_' {
 			l.readChar()
 			if !strings.ContainsRune(accept, l.peekChar()) {

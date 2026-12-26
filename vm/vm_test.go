@@ -2,6 +2,7 @@ package vm
 
 import (
 	"fmt"
+	"math"
 	"shark/ast"
 	"shark/bytecode"
 	"shark/code"
@@ -1731,6 +1732,366 @@ func TestCoreVMBytecode(t *testing.T) {
 			}
 			if machine.sp != 0 || machine.framesIndex != 1 {
 				t.Errorf("unbalanced stack=%d frames=%d", machine.sp, machine.framesIndex)
+			}
+		})
+	}
+}
+
+func TestDoubleBytecode(t *testing.T) {
+	tests := []struct {
+		name        string
+		op          code.Opcode
+		left, right float64
+		want        interface{}
+	}{
+		{"add", code.OpAdd, 1.25, 2.5, 3.75},
+		{"sub", code.OpSub, 1.25, 2.5, -1.25},
+		{"mul", code.OpMul, 1.25, 2.0, 2.5},
+		{"div", code.OpDiv, 5.0, 2.0, 2.5},
+		{"power", code.OpPower, 9.0, 0.5, 3.0},
+		{"equal", code.OpEqual, 1.25, 1.25, true},
+		{"not equal", code.OpNotEqual, 1.25, 2.5, true},
+		{"greater", code.OpGreaterThan, 2.5, 1.25, true},
+		{"greater equal", code.OpGreaterThanEqual, 2.5, 2.5, true},
+		{"less", code.OpLessThan, 1.25, 2.5, true},
+		{"less equal", code.OpLessThanEqual, 2.5, 1.25, false},
+		{"signed zero", code.OpEqual, math.Copysign(0, -1), 0, true},
+		{"NaN", code.OpEqual, math.NaN(), math.NaN(), false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var ins code.Instructions
+			for _, i := range [][]byte{code.Make(code.OpConstant, 0), code.Make(code.OpConstant, 1), code.Make(tt.op), code.Make(code.OpPop)} {
+				ins = append(ins, i...)
+			}
+			m := NewDefault(&bytecode.Bytecode{Instructions: ins, Constants: []object.Object{&object.Double{Value: tt.left}, &object.Double{Value: tt.right}}})
+			if err := m.Run(); err != nil {
+				t.Fatal(err)
+			}
+			got := m.LastPoppedStackElem()
+			switch want := tt.want.(type) {
+			case float64:
+				if d, ok := got.(*object.Double); !ok || d.Value != want {
+					t.Fatalf("want %v, got %+v", want, got)
+				}
+			case bool:
+				if b, ok := got.(*object.Boolean); !ok || b.Value != want {
+					t.Fatalf("want %v, got %+v", want, got)
+				}
+			}
+			if m.sp != 0 || m.framesIndex != 1 {
+				t.Fatalf("unbalanced VM: sp=%d frames=%d", m.sp, m.framesIndex)
+			}
+		})
+	}
+	t.Run("division by zero", func(t *testing.T) {
+		ins := append(code.Instructions(code.Make(code.OpConstant, 0)), code.Make(code.OpConstant, 1)...)
+		ins = append(ins, code.Make(code.OpDiv)...)
+		m := NewDefault(&bytecode.Bytecode{Instructions: ins, Constants: []object.Object{&object.Double{Value: 1}, &object.Double{Value: 0}}})
+		if err := m.Run(); err == nil || err.ErrCode != exception.SharkErrorDivisionByZero {
+			t.Fatalf("expected division by zero, got %+v", err)
+		}
+	})
+}
+
+func TestDoubleMutationBytecode(t *testing.T) {
+	tests := []struct {
+		name  string
+		op    code.Opcode
+		local bool
+		want  float64
+	}{
+		{"increment global", code.OpIncrementGlobal, false, 2.25},
+		{"decrement global", code.OpDecrementGlobal, false, 0.25},
+		{"increment local", code.OpIncrementLocal, true, 2.25},
+		{"decrement local", code.OpDecrementLocal, true, 0.25},
+	}
+	concat := func(parts ...[]byte) code.Instructions {
+		var ins code.Instructions
+		for _, part := range parts {
+			ins = append(ins, part...)
+		}
+		return ins
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			constant := &object.Double{Value: 1.25}
+			constants := []object.Object{constant}
+			var ins code.Instructions
+			if tt.local {
+				fn := &object.CompiledFunction{NumLocals: 1, Instructions: concat(code.Make(code.OpConstant, 0), code.Make(code.OpSetLocal, 0), code.Make(tt.op, 0), code.Make(code.OpGetLocal, 0), code.Make(code.OpReturnValue))}
+				constants = append(constants, fn)
+				ins = concat(code.Make(code.OpClosure, 1, 0), code.Make(code.OpCall, 0), code.Make(code.OpPop))
+			} else {
+				ins = concat(code.Make(code.OpConstant, 0), code.Make(code.OpSetGlobal, 0), code.Make(tt.op, 0), code.Make(code.OpGetGlobal, 0), code.Make(code.OpPop))
+			}
+			m := NewDefault(&bytecode.Bytecode{Instructions: ins, Constants: constants})
+			if err := m.Run(); err != nil {
+				t.Fatal(err)
+			}
+			if d, ok := m.LastPoppedStackElem().(*object.Double); !ok || d.Value != tt.want {
+				t.Fatalf("want %v, got %+v", tt.want, m.LastPoppedStackElem())
+			}
+			if constant.Value != 1.25 {
+				t.Fatal("constant pool was mutated")
+			}
+			if m.sp != 0 || m.framesIndex != 1 {
+				t.Fatalf("unbalanced VM: sp=%d frames=%d", m.sp, m.framesIndex)
+			}
+		})
+	}
+}
+
+func TestDoubleCacheKey(t *testing.T) {
+	tests := []struct {
+		a, b object.Object
+		same bool
+	}{
+		{&object.Double{Value: 1.25}, &object.Double{Value: 1.25}, true},
+		{&object.Double{Value: 1.25}, &object.Double{Value: math.Nextafter(1.25, 2)}, false},
+		{&object.Double{Value: 1}, &object.Int64{Value: 1}, false},
+		{&object.Double{Value: 0}, &object.Double{Value: math.Copysign(0, -1)}, false},
+	}
+	for _, tt := range tests {
+		a, aOK := cacheScalarKey(tt.a)
+		b, bOK := cacheScalarKey(tt.b)
+		if !aOK || !bOK || (a == b) != tt.same {
+			t.Errorf("bad keys: %q, %q, want equal=%t", a, b, tt.same)
+		}
+	}
+}
+
+func TestDoubleExpressions(t *testing.T) {
+	tests := []struct {
+		input    string
+		expected interface{}
+	}{
+		{"2.5 + 1;", 3.5},
+		{"3.5 + 2;", 5.5},
+		{"-2 + 3.5;", 1.5},
+		{"2 + -3.5;", -1.5},
+		{"-2.5 + -3;", -5.5},
+		{"0 + 2.5;", 2.5},
+		{"2.5 + 0;", 2.5},
+		{"2.0 + 3;", 5.0},
+		{"2 + 3.0;", 5.0},
+		{"-1.25 + 1.25;", 0.0},
+		{"5 - 2.5;", 2.5},
+		{"5.5 - 2;", 3.5},
+		{"2 - 5.5;", -3.5},
+		{"2.5 - 5;", -2.5},
+		{"-2 - 3.5;", -5.5},
+		{"-2.5 - 3;", -5.5},
+		{"2 - -3.5;", 5.5},
+		{"2.5 - -3;", 5.5},
+		{"0 - 2.5;", -2.5},
+		{"2.5 - 0;", 2.5},
+		{"2.0 - 2;", 0.0},
+		{"2 - 2.0;", 0.0},
+		{"3.75 - 1.25;", 2.5},
+		{"2 * 1.25;", 2.5},
+		{"2.5 * 3;", 7.5},
+		{"3 * 2.5;", 7.5},
+		{"-2 * 1.25;", -2.5},
+		{"-1.25 * 2;", -2.5},
+		{"-2 * -1.25;", 2.5},
+		{"-1.25 * -2;", 2.5},
+		{"0 * 2.5;", 0.0},
+		{"2.5 * 0;", 0.0},
+		{"1 * 2.5;", 2.5},
+		{"2.5 * 1;", 2.5},
+		{"1.5 * 1.5;", 2.25},
+		{"0.5 * 0.5;", 0.25},
+		{"5 / 2.0;", 2.5},
+		{"5.0 / 2;", 2.5},
+		{"1 / 2.0;", 0.5},
+		{"1.0 / 2;", 0.5},
+		{"2 / 0.5;", 4.0},
+		{"2.5 / 5;", 0.5},
+		{"-5 / 2.0;", -2.5},
+		{"-5.0 / 2;", -2.5},
+		{"5 / -2.0;", -2.5},
+		{"5.0 / -2;", -2.5},
+		{"-5 / -2.0;", 2.5},
+		{"-5.0 / -2;", 2.5},
+		{"0 / 2.5;", 0.0},
+		{"0.0 / 2;", 0.0},
+		{"2.5 / 1;", 2.5},
+		{"2 / 1.0;", 2.0},
+		{"7.5 / 2.5;", 3.0},
+		{"2 ** 3.0;", 8.0},
+		{"2.0 ** 3;", 8.0},
+		{"2.5 ** 2;", 6.25},
+		{"4 ** 0.5;", 2.0},
+		{"16 ** 0.25;", 2.0},
+		{"2 ** -3.0;", 0.125},
+		{"2.0 ** -3;", 0.125},
+		{"0.5 ** 2;", 0.25},
+		{"0.5 ** -2;", 4.0},
+		{"2.5 ** 0;", 1.0},
+		{"2 ** 0.0;", 1.0},
+		{"0 ** 2.0;", 0.0},
+		{"0.0 ** 2;", 0.0},
+		{"0.0 ** 0.0;", 1.0},
+		{"1 ** 100.5;", 1.0},
+		{"1.0 ** 100;", 1.0},
+		{"(-2) ** 3.0;", -8.0},
+		{"(-2.0) ** 3;", -8.0},
+		{"(-2) ** 4.0;", 16.0},
+		{"(-2.0) ** 4;", 16.0},
+		{"(-2.5) ** 2;", 6.25},
+		{"(1 < 2.5) && (3.5 > 2);", true},
+		{"(1 < 2.5) && (3.5 < 2);", false},
+		{"(1 > 2.5) && (3.5 > 2);", false},
+		{"(1 > 2.5) && (3.5 < 2);", false},
+		{"(1 == 1.0) && (2.0 == 2);", true},
+		{"(1 == 1.0) && (2.0 != 2);", false},
+		{"true && (2.5 > 2);", true},
+		{"false && (2.5 > 2);", false},
+		{"(2.5 > 2) && true;", true},
+		{"(2.5 > 2) && false;", false},
+		{"(1 < 2.5) || (3.5 > 2);", true},
+		{"(1 < 2.5) || (3.5 < 2);", true},
+		{"(1 > 2.5) || (3.5 > 2);", true},
+		{"(1 > 2.5) || (3.5 < 2);", false},
+		{"(1 != 1.0) || (2.0 == 2);", true},
+		{"(1 != 1.0) || (2.0 != 2);", false},
+		{"true || (2.5 < 2);", true},
+		{"false || (2.5 < 2);", false},
+		{"(2.5 < 2) || true;", true},
+		{"(2.5 < 2) || false;", false},
+		{"!(1 == 1.0);", false},
+		{"!(1 != 1.0);", true},
+		{"!(1 < 2.5);", false},
+		{"!(2.5 < 1);", true},
+		{"!(2.5 > 1);", false},
+		{"!(1 >= 1.5);", true},
+		{"!(1.5 <= 1);", true},
+		{"!!(1 == 1.0);", true},
+		{"!!(1 > 2.5);", false},
+		{"(1 < 2.5) && (3.5 > 2) && (4 == 4.0);", true},
+		{"(1 < 2.5) && (3.5 > 2) && (4 != 4.0);", false},
+		{"(1 > 2.5) || (3.5 < 2) || (4 == 4.0);", true},
+		{"(1 > 2.5) || (3.5 < 2) || (4 != 4.0);", false},
+		{"!((1 < 2.5) && (3.5 > 2));", false},
+		{"!((1 > 2.5) || (3.5 < 2));", true},
+		{"(1 < 2.5) && !(3.5 < 2);", true},
+		{"(1 > 2.5) || !(3.5 > 2);", false},
+		{"1 < 2.5 && 3.5 > 2;", true},
+		{"1 > 2.5 || 3.5 > 2;", true},
+		{"1 == 1.0 && 2.0 == 2;", true},
+		{"1 != 1.0 || 2.0 == 2;", true},
+		{"true || false && 1.0 > 2;", true},
+		{"false && true || 2.5 > 2;", true},
+		{"(true || false) && 1.0 > 2;", false},
+		{"false && (true || 2.5 > 2);", false},
+		{"0.1 + 0.1;", 0.2},
+		{"0.5 + 0.25;", 0.75},
+		{"0.1 * 10;", 1.0},
+		{"10 * 0.1;", 1.0},
+		{"1 / 3.0;", 0.3333333333333333},
+		{"1.0 / 3;", 0.3333333333333333},
+		{"0.00000001 + 0.00000001;", 0.00000002},
+		{"0.00000001 * 2;", 0.00000002},
+		{"0.00000001 / 2;", 0.000000005},
+		{"1000000000 + 0.5;", 1000000000.5},
+		{"1000000000.5 - 1000000000;", 0.5},
+		{"1000000000 * 0.5;", 500000000.0},
+		{"9007199254740991 == 9007199254740991.0;", true},
+		{"9007199254740992 == 9007199254740992.0;", true},
+		{"9007199254740992 + 1.0;", 9007199254740992.0},
+		{"9007199254740992 + 2.0;", 9007199254740994.0},
+		{"9223372036854775807 + 0.0;", 9223372036854775808.0},
+		{"9007199254740993 == 9007199254740992.0;", false},
+		{"9007199254740992.0 == 9007199254740993;", false},
+		{"9007199254740993 != 9007199254740992.0;", true},
+		{"9007199254740992.0 != 9007199254740993;", true},
+		{"9007199254740993 > 9007199254740992.0;", true},
+		{"9007199254740992.0 < 9007199254740993;", true},
+		{"9007199254740993 <= 9007199254740992.0;", false},
+		{"9007199254740992.0 >= 9007199254740993;", false},
+		{"9223372036854775807 < 9223372036854775808.0;", true},
+		{"9223372036854775807 == 9223372036854775808.0;", false},
+		{"let mut x: double = 1.25; x = 3.5; x;", 3.5},
+		{"let mut x = 1.25; x += 2.5; x *= 2.0; x -= 0.5; x /= 2.0; x;", 3.5},
+		{"let mut x = 1.25; x++; x;", 2.25},
+		{"let mut x = 1.25; --x;", 0.25},
+		{"let mut x = 1.25; let old = x++; old;", 1.25},
+		{"let f = (x: double): double => { x + 0.5; }; f(1.5);", 2.0},
+		{"let f = (): double => { let mut x = 1.25; ++x; x--; x; }; f();", 1.25},
+		{"let f = (x: double): double => { x + 0.5; }; f(1.25) + f(2.25);", 4.5},
+		{"let a: array<double> = [1.25, 2.5]; a[1];", 2.5},
+		{"let f = (x = 1.25): double => { x; }; f(2.5); f();", 1.25},
+		{"let mut x = 0.0; while (x < 2.0) { x += 0.5; } x;", 2.0},
+		{"typeof(34.5385);", "double"},
+		{"5 / 2;", int64(2)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.input, func(t *testing.T) {
+			p := parser.New(lexer.New(&tt.input))
+			program := p.ParseProgram()
+			if len(p.Errors()) != 0 {
+				t.Fatalf("parser errors: %+v", p.Errors())
+			}
+			c := compiler.New()
+			if err, stopped := c.Compile(program); err != nil || stopped {
+				t.Fatalf("compiler error: %+v, stopped=%t", err, stopped)
+			}
+			m := NewDefault(c.Bytecode())
+			if err := m.Run(); err != nil {
+				t.Fatalf("vm error: %+v", err)
+			}
+			got := m.LastPoppedStackElem()
+			switch want := tt.expected.(type) {
+			case float64:
+				if d, ok := got.(*object.Double); !ok || d.Value != want {
+					t.Fatalf("want double %v, got %+v", want, got)
+				}
+			case bool:
+				if b, ok := got.(*object.Boolean); !ok || b.Value != want {
+					t.Fatalf("want bool %v, got %+v", want, got)
+				}
+			case int64:
+				if i, ok := got.(*object.Int64); !ok || i.Value != want {
+					t.Fatalf("want i64 %v, got %+v", want, got)
+				}
+			case string:
+				if s, ok := got.(*object.String); !ok || s.Value != want {
+					t.Fatalf("want string %q, got %+v", want, got)
+				}
+			default:
+				t.Fatalf("unsupported expected value %T", want)
+			}
+			if m.sp != 0 || m.framesIndex != 1 {
+				t.Fatalf("unbalanced VM: sp=%d frames=%d", m.sp, m.framesIndex)
+			}
+		})
+	}
+}
+
+func TestDoubleRuntimeErrors(t *testing.T) {
+	tests := []struct {
+		input string
+		code  exception.SharkErrorCode
+	}{
+		{"1.0 / 0.0;", exception.SharkErrorDivisionByZero},
+		{"1.0 / -0.0;", exception.SharkErrorDivisionByZero},
+		{"1.0..2.0;", exception.SharkErrorMismatchedTypes},
+	}
+	for _, tt := range tests {
+		t.Run(tt.input, func(t *testing.T) {
+			p := parser.New(lexer.New(&tt.input))
+			program := p.ParseProgram()
+			if len(p.Errors()) != 0 {
+				t.Fatalf("parser errors: %+v", p.Errors())
+			}
+			c := compiler.New()
+			if err, stopped := c.Compile(program); err != nil || stopped {
+				t.Fatalf("compiler error: %+v, stopped=%t", err, stopped)
+			}
+			err := NewDefault(c.Bytecode()).Run()
+			if err == nil || err.ErrCode != tt.code {
+				t.Fatalf("expected runtime error %v, got %+v", tt.code, err)
 			}
 		})
 	}

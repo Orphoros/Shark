@@ -2,6 +2,7 @@ package vm
 
 import (
 	"fmt"
+	"math"
 	"shark/bytecode"
 	"shark/code"
 	"shark/config"
@@ -116,6 +117,10 @@ func (vm *VM) Run() *exception.SharkError {
 		case code.OpIncrementGlobal:
 			globalIndex := code.ReadUint16(ins[ip+1:])
 			vm.currentFrame().ip += 2
+			if doubleVal, ok := vm.globals[globalIndex].(*object.Double); ok {
+				vm.globals[globalIndex] = &object.Double{Value: doubleVal.Value + 1}
+				break
+			}
 			intVal, ok := vm.globals[globalIndex].(*object.Int64)
 			if !ok {
 				return newSharkError(exception.SharkErrorNonNumberIncrement, vm.globals[globalIndex].Type())
@@ -125,6 +130,10 @@ func (vm *VM) Run() *exception.SharkError {
 			localIndex := code.ReadUint8(ins[ip+1:])
 			vm.currentFrame().ip += 1
 			frame := vm.currentFrame()
+			if doubleVal, ok := vm.stack[frame.basePointer+int(localIndex)].(*object.Double); ok {
+				vm.stack[frame.basePointer+int(localIndex)] = &object.Double{Value: doubleVal.Value + 1}
+				break
+			}
 			intVal, ok := vm.stack[frame.basePointer+int(localIndex)].(*object.Int64)
 			if !ok {
 				return newSharkError(exception.SharkErrorNonNumberIncrement, vm.stack[frame.basePointer+int(localIndex)].Type())
@@ -133,6 +142,10 @@ func (vm *VM) Run() *exception.SharkError {
 		case code.OpDecrementGlobal:
 			globalIndex := code.ReadUint16(ins[ip+1:])
 			vm.currentFrame().ip += 2
+			if doubleVal, ok := vm.globals[globalIndex].(*object.Double); ok {
+				vm.globals[globalIndex] = &object.Double{Value: doubleVal.Value - 1}
+				break
+			}
 			intVal, ok := vm.globals[globalIndex].(*object.Int64)
 			if !ok {
 				return newSharkError(exception.SharkErrorNonNumberDecrement, vm.globals[globalIndex].Type())
@@ -142,6 +155,10 @@ func (vm *VM) Run() *exception.SharkError {
 			localIndex := code.ReadUint8(ins[ip+1:])
 			vm.currentFrame().ip += 1
 			frame := vm.currentFrame()
+			if doubleVal, ok := vm.stack[frame.basePointer+int(localIndex)].(*object.Double); ok {
+				vm.stack[frame.basePointer+int(localIndex)] = &object.Double{Value: doubleVal.Value - 1}
+				break
+			}
 			intVal, ok := vm.stack[frame.basePointer+int(localIndex)].(*object.Int64)
 			if !ok {
 				return newSharkError(exception.SharkErrorNonNumberDecrement, vm.stack[frame.basePointer+int(localIndex)].Type())
@@ -402,6 +419,53 @@ func (vm *VM) executeBinaryOperation(op code.Opcode) *exception.SharkError {
 	left := vm.pop()
 
 	switch leftValue := left.(type) {
+	case *object.Double:
+		switch rightValue := right.(type) {
+		case *object.Double:
+			var result float64
+			switch op {
+			case code.OpAdd:
+				result = leftValue.Value + rightValue.Value
+			case code.OpSub:
+				result = leftValue.Value - rightValue.Value
+			case code.OpMul:
+				result = leftValue.Value * rightValue.Value
+			case code.OpDiv:
+				if rightValue.Value == 0 {
+					return newSharkError(exception.SharkErrorDivisionByZero)
+				}
+				result = leftValue.Value / rightValue.Value
+			case code.OpPower:
+				result = math.Pow(leftValue.Value, rightValue.Value)
+			default:
+				return newSharkError(exception.SharkErrorUnknownOperator, op)
+			}
+			vm.push(&object.Double{Value: result})
+			return nil
+		case *object.Int64:
+			var result float64
+			switch op {
+			case code.OpAdd:
+				result = leftValue.Value + float64(rightValue.Value)
+			case code.OpSub:
+				result = leftValue.Value - float64(rightValue.Value)
+			case code.OpMul:
+				result = leftValue.Value * float64(rightValue.Value)
+			case code.OpDiv:
+				if rightValue.Value == 0 {
+					return newSharkError(exception.SharkErrorDivisionByZero)
+				}
+				result = leftValue.Value / float64(rightValue.Value)
+			case code.OpPower:
+				result = math.Pow(leftValue.Value, float64(rightValue.Value))
+			default:
+				return newSharkError(exception.SharkErrorUnknownOperator, op)
+			}
+			vm.push(&object.Double{Value: result})
+			return nil
+		default:
+			return newSharkError(exception.SharkErrorMismatchedTypes, "double", right.Type().SharkTypeString())
+		}
 	case *object.Int64:
 		switch rightValue := right.(type) {
 		case *object.Int64:
@@ -424,6 +488,27 @@ func (vm *VM) executeBinaryOperation(op code.Opcode) *exception.SharkError {
 				return newSharkError(exception.SharkErrorUnknownOperator, op)
 			}
 			vm.push(&object.Int64{Value: result})
+			return nil
+		case *object.Double:
+			var result float64
+			switch op {
+			case code.OpAdd:
+				result = float64(leftValue.Value) + rightValue.Value
+			case code.OpSub:
+				result = float64(leftValue.Value) - rightValue.Value
+			case code.OpMul:
+				result = float64(leftValue.Value) * rightValue.Value
+			case code.OpDiv:
+				if rightValue.Value == 0 {
+					return newSharkError(exception.SharkErrorDivisionByZero)
+				}
+				result = float64(leftValue.Value) / rightValue.Value
+			case code.OpPower:
+				result = math.Pow(float64(leftValue.Value), rightValue.Value)
+			default:
+				return newSharkError(exception.SharkErrorUnknownOperator, op)
+			}
+			vm.push(&object.Double{Value: result})
 			return nil
 		default:
 			return newSharkError(exception.SharkErrorMismatchedTypes, "i64", right.Type().SharkTypeString())
@@ -457,9 +542,49 @@ func (vm *VM) executeComparison(op code.Opcode) *exception.SharkError {
 	left := vm.pop()
 
 	switch leftVal := left.(type) {
+	case *object.Double:
+		switch rightVal := right.(type) {
+		case *object.Double:
+			switch op {
+			case code.OpEqual:
+				return vm.push(nativeBoolToBooleanObject(leftVal.Value == rightVal.Value))
+			case code.OpNotEqual:
+				return vm.push(nativeBoolToBooleanObject(leftVal.Value != rightVal.Value))
+			case code.OpGreaterThan:
+				return vm.push(nativeBoolToBooleanObject(leftVal.Value > rightVal.Value))
+			case code.OpGreaterThanEqual:
+				return vm.push(nativeBoolToBooleanObject(leftVal.Value >= rightVal.Value))
+			case code.OpLessThan:
+				return vm.push(nativeBoolToBooleanObject(leftVal.Value < rightVal.Value))
+			case code.OpLessThanEqual:
+				return vm.push(nativeBoolToBooleanObject(leftVal.Value <= rightVal.Value))
+			default:
+				return newSharkError(exception.SharkErrorUnknownOperator, op)
+			}
+		case *object.Int64:
+			return vm.executeMixedNumericComparison(op, rightVal.Value, leftVal.Value, true)
+		}
 	case *object.Int64:
-		if rightVal, ok := right.(*object.Int64); ok {
-			return vm.executeIntegerComparison(op, leftVal, rightVal)
+		switch rightVal := right.(type) {
+		case *object.Double:
+			return vm.executeMixedNumericComparison(op, leftVal.Value, rightVal.Value, false)
+		case *object.Int64:
+			switch op {
+			case code.OpEqual:
+				return vm.push(nativeBoolToBooleanObject(leftVal.Value == rightVal.Value))
+			case code.OpNotEqual:
+				return vm.push(nativeBoolToBooleanObject(leftVal.Value != rightVal.Value))
+			case code.OpGreaterThan:
+				return vm.push(nativeBoolToBooleanObject(leftVal.Value > rightVal.Value))
+			case code.OpGreaterThanEqual:
+				return vm.push(nativeBoolToBooleanObject(leftVal.Value >= rightVal.Value))
+			case code.OpLessThan:
+				return vm.push(nativeBoolToBooleanObject(leftVal.Value < rightVal.Value))
+			case code.OpLessThanEqual:
+				return vm.push(nativeBoolToBooleanObject(leftVal.Value <= rightVal.Value))
+			default:
+				return newSharkError(exception.SharkErrorUnknownOperator, op)
+			}
 		}
 	case *object.Boolean:
 		if rightVal, ok := right.(*object.Boolean); ok {
@@ -472,6 +597,60 @@ func (vm *VM) executeComparison(op code.Opcode) *exception.SharkError {
 	}
 
 	return newSharkError(exception.SharkErrorMismatchedTypes, left.Type().SharkTypeString(), right.Type().SharkTypeString())
+}
+
+func compareInt64Double(i int64, d float64) (cmp int, ordered bool) {
+	if math.IsNaN(d) {
+		return 0, false
+	}
+
+	if d >= 0x1p63 {
+		return -1, true
+	}
+
+	if d < -0x1p63 {
+		return 1, true
+	}
+
+	j := int64(d)
+
+	switch {
+	case i < j:
+		return -1, true
+	case i > j:
+		return 1, true
+	case d > float64(j):
+		return -1, true
+	case d < float64(j):
+		return 1, true
+	default:
+		return 0, true
+	}
+}
+
+func (vm *VM) executeMixedNumericComparison(op code.Opcode, i int64, d float64, reversed bool) *exception.SharkError {
+	cmp, ordered := compareInt64Double(i, d)
+
+	if reversed {
+		cmp = -cmp
+	}
+
+	switch op {
+	case code.OpEqual:
+		return vm.push(nativeBoolToBooleanObject(ordered && cmp == 0))
+	case code.OpNotEqual:
+		return vm.push(nativeBoolToBooleanObject(!ordered || cmp != 0))
+	case code.OpGreaterThan:
+		return vm.push(nativeBoolToBooleanObject(ordered && cmp > 0))
+	case code.OpGreaterThanEqual:
+		return vm.push(nativeBoolToBooleanObject(ordered && cmp >= 0))
+	case code.OpLessThan:
+		return vm.push(nativeBoolToBooleanObject(ordered && cmp < 0))
+	case code.OpLessThanEqual:
+		return vm.push(nativeBoolToBooleanObject(ordered && cmp <= 0))
+	default:
+		return newSharkError(exception.SharkErrorUnknownOperator, op)
+	}
 }
 
 func (vm *VM) executeBooleanComparison(op code.Opcode, left, right object.Object) *exception.SharkError {
@@ -489,28 +668,6 @@ func (vm *VM) executeBooleanComparison(op code.Opcode, left, right object.Object
 		return vm.push(nativeBoolToBooleanObject(leftValue || rightValue))
 	default:
 		return newSharkError(exception.SharkErrorUnknownBoolOperator, op)
-	}
-}
-
-func (vm *VM) executeIntegerComparison(op code.Opcode, left, right object.Object) *exception.SharkError {
-	leftValue := left.(*object.Int64).Value
-	rightValue := right.(*object.Int64).Value
-
-	switch op {
-	case code.OpEqual:
-		return vm.push(nativeBoolToBooleanObject(rightValue == leftValue))
-	case code.OpNotEqual:
-		return vm.push(nativeBoolToBooleanObject(rightValue != leftValue))
-	case code.OpGreaterThan:
-		return vm.push(nativeBoolToBooleanObject(leftValue > rightValue))
-	case code.OpGreaterThanEqual:
-		return vm.push(nativeBoolToBooleanObject(leftValue >= rightValue))
-	case code.OpLessThan:
-		return vm.push(nativeBoolToBooleanObject(leftValue < rightValue))
-	case code.OpLessThanEqual:
-		return vm.push(nativeBoolToBooleanObject(leftValue <= rightValue))
-	default:
-		return newSharkError(exception.SharkErrorUnknownOperator, op)
 	}
 }
 
@@ -543,6 +700,9 @@ func (vm *VM) executeBangOperator() *exception.SharkError {
 
 func (vm *VM) executeMinusOperator() *exception.SharkError {
 	operand := vm.pop()
+	if obj, ok := operand.(*object.Double); ok {
+		return vm.push(&object.Double{Value: -obj.Value})
+	}
 	obj, ok := operand.(*object.Int64)
 	if !ok {
 		return newSharkError(exception.SharkErrorMismatchedTypes, operand.Type().SharkTypeString())

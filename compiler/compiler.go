@@ -141,7 +141,8 @@ func (c *Compiler) Compile(node ast.Node) (*exception.SharkError, bool) {
 			if err, stopped := c.Compile(node.Left); err != nil || stopped {
 				return err, stopped
 			}
-			if _, ok := c.lastCompiledType.(types.TSharkI64); !ok {
+			_, isDouble := c.lastCompiledType.(types.TSharkDouble)
+			if _, ok := c.lastCompiledType.(types.TSharkI64); !ok && !isDouble {
 				return newSharkError(exception.SharkErrorTypeMismatch, c.lastCompiledType.SharkTypeString(),
 					"Use a number for comparison",
 					exception.NewSharkErrorCause(fmt.Sprintf("Cannot use type '%s' for left value comparison", c.lastCompiledType.SharkTypeString()), node.Token.Pos),
@@ -396,6 +397,9 @@ func (c *Compiler) Compile(node ast.Node) (*exception.SharkError, bool) {
 				exception.NewSharkErrorCause("Invalid operator for prefix expression", node.Token.Pos),
 			), false
 		}
+	case *ast.DoubleLiteral:
+		double := &object.Double{Value: node.Value}
+		c.emit(types.TSharkDouble{}, code.OpConstant, c.addConstant(double))
 	case *ast.IntegerLiteral:
 		integer := &object.Int64{Value: node.Value}
 		c.emit(types.TSharkI64{}, code.OpConstant, c.addConstant(integer))

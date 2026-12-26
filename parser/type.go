@@ -8,6 +8,7 @@ import (
 
 var typeMap = map[token.Type]types.ISharkType{
 	token.T_I64:      types.TSharkI64{},
+	token.T_DOUBLE:   types.TSharkDouble{},
 	token.T_BOOL:     types.TSharkBool{},
 	token.T_ANY:      types.TSharkAny{},
 	token.T_STRING:   types.TSharkString{},
@@ -23,6 +24,8 @@ func (p *Parser) parseType() types.ISharkType {
 	switch p.curToken.Type {
 	case token.T_I64:
 		sharkType = types.TSharkI64{}
+	case token.T_DOUBLE:
+		sharkType = types.TSharkDouble{}
 	case token.T_BOOL:
 		sharkType = types.TSharkBool{}
 	case token.T_ANY:

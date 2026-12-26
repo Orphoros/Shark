@@ -1,6 +1,7 @@
 package object
 
 import (
+	"math"
 	"shark/types"
 	"testing"
 )
@@ -260,5 +261,43 @@ func TestRegressionObjectHashTypeSeparation(t *testing.T) {
 				t.Errorf("hash key equality=%v want %v", got, tt.equal)
 			}
 		})
+	}
+}
+
+func TestDoubleObject(t *testing.T) {
+	tests := []struct {
+		value float64
+		text  string
+	}{
+		{34.5385, "34.5385"},
+		{0, "0"},
+		{math.Copysign(0, -1), "-0"},
+		{-1.25, "-1.25"},
+		{math.Inf(1), "+Inf"},
+		{math.NaN(), "NaN"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.text, func(t *testing.T) {
+			d := &Double{Value: tt.value}
+			if d.Inspect() != tt.text || d.Type().SharkTypeString() != "double" {
+				t.Fatalf("wrong object: %s (%s)", d.Inspect(), d.Type().SharkTypeString())
+			}
+			encoded, err := d.GobEncode()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var decoded Double
+			if err := decoded.GobDecode(encoded); err != nil {
+				t.Fatal(err)
+			}
+			if math.Float64bits(decoded.Value) != math.Float64bits(tt.value) {
+				t.Fatalf("round trip changed bits")
+			}
+		})
+	}
+	for _, n := range []int{0, 7, 9} {
+		if err := (&Double{}).GobDecode(make([]byte, n)); err == nil {
+			t.Errorf("accepted %d-byte payload", n)
+		}
 	}
 }

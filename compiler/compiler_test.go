@@ -1,6 +1,7 @@
 package compiler
 
 import (
+	"bytes"
 	"fmt"
 	"shark/ast"
 	"shark/code"
@@ -1882,6 +1883,63 @@ func runCompilerTests(t *testing.T, tests []compilerTestCase) {
 			t.Fatalf("testConstants failed: %s", err)
 		}
 	}
+}
+
+func TestDoubleCompilation(t *testing.T) {
+	tests := []struct {
+		input        string
+		values       []float64
+		instructions []code.Instructions
+	}{
+		{"34.5385;", []float64{34.5385}, []code.Instructions{code.Make(code.OpConstant, 0), code.Make(code.OpPop)}},
+		{"1.25 + 2.5;", []float64{1.25, 2.5}, []code.Instructions{code.Make(code.OpConstant, 0), code.Make(code.OpConstant, 1), code.Make(code.OpAdd), code.Make(code.OpPop)}},
+		{"1.25; 1.25;", []float64{1.25}, []code.Instructions{code.Make(code.OpConstant, 0), code.Make(code.OpPop), code.Make(code.OpConstant, 0), code.Make(code.OpPop)}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.input, func(t *testing.T) {
+			p := parser.New(lexer.New(&tt.input))
+			program := p.ParseProgram()
+			if len(p.Errors()) != 0 {
+				t.Fatalf("parser errors: %+v", p.Errors())
+			}
+			c := New()
+			if err, stopped := c.Compile(program); err != nil || stopped {
+				t.Fatalf("compiler error: %+v, stopped=%t", err, stopped)
+			}
+			bc := c.Bytecode()
+			var want []byte
+			for _, ins := range tt.instructions {
+				want = append(want, ins...)
+			}
+			if !bytes.Equal(bc.Instructions, want) {
+				t.Fatalf("instructions: want %v, got %v", want, bc.Instructions)
+			}
+			if len(bc.Constants) != len(tt.values) {
+				t.Fatalf("constant count: want %d, got %d", len(tt.values), len(bc.Constants))
+			}
+			for i, value := range tt.values {
+				got, ok := bc.Constants[i].(*object.Double)
+				if !ok || got.Value != value {
+					t.Errorf("constant %d: want double %v, got %+v", i, value, bc.Constants[i])
+				}
+			}
+		})
+	}
+	t.Run("should reject incompatible declared types", func(t *testing.T) {
+		for _, input := range []string{"let x: i64 = 1.25;", "let x: double = 1;", "let mut x: double = 1.25; x = 1;", "let f = (): double => { 1; };", "let f = (x: double): double => { x; }; f(1);"} {
+			t.Run(input, func(t *testing.T) {
+				p := parser.New(lexer.New(&input))
+				program := p.ParseProgram()
+				if len(p.Errors()) != 0 {
+					t.Fatalf("parser errors: %+v", p.Errors())
+				}
+				err, _ := New().Compile(program)
+				if err == nil || err.ErrCode != exception.SharkErrorTypeMismatch {
+					t.Fatalf("expected compiler type mismatch, got %+v", err)
+				}
+			})
+		}
+	})
 }
 
 func parse(input string) *ast.Program {

@@ -514,6 +514,30 @@ func TestClosureTypes(t *testing.T) {
 	})
 }
 
+func TestDoubleType(t *testing.T) {
+	double := TSharkDouble{}
+	if double.SharkTypeString() != "double" {
+		t.Fatalf("wrong double type name")
+	}
+	tests := []struct {
+		actual ISharkType
+		want   bool
+	}{
+		{TSharkDouble{}, true},
+		{TSharkI64{}, false},
+		{TSharkBool{}, false},
+		{TSharkString{}, false},
+		{TSharkNull{}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.actual.SharkTypeString(), func(t *testing.T) {
+			if got := double.Is(tt.actual); got != tt.want {
+				t.Errorf("want %t, got %t", tt.want, got)
+			}
+		})
+	}
+}
+
 func validateTypeMatching(t *testing.T, givenType ISharkType, otherType ISharkType, expected bool) {
 	t.Helper()
 
