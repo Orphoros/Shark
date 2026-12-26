@@ -152,6 +152,10 @@ func (p *Parser) parseWhileStatement() *ast.WhileStatement {
 
 	stmt.Body = p.parseBlockStatement()
 
+	if p.peekTokenIs(token.SEMICOLON) {
+		p.nextToken()
+	}
+
 	return stmt
 }
 
