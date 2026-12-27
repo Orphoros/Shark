@@ -1,0 +1,131 @@
+package lsp
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/tliron/glsp"
+	protocol "github.com/tliron/glsp/protocol_3_16"
+)
+
+func TestHover(t *testing.T) {
+	tests := []struct {
+		name, input, signature, doc string
+		line, col                   uint32
+	}{
+		{"integer", "let x = 1;\nx;", "let x : i64", "", 1, 0},
+		{"double", "let x = 1 + 2.5;\nx;", "let x : double", "", 1, 0},
+		{"string", `let x = "a"; x;`, "let x : string", "", 0, 4},
+		{"mutable", "let mut x = true;\nx;", "let mut x : bool", "", 1, 0},
+		{"function", "let f = (a: i64): double => { a + 0.5; };\nf(1);", "let f : func<(i64)->double>", "", 1, 0},
+		{"single comment", "// A number\nlet x = 1;\nx;", "let x : i64", "A number", 2, 0},
+		{"three comments", "// First\n// Second\n// Third\nlet x = 1;\nx;", "let x : i64", "First\nSecond\nThird", 4, 0},
+		{"block comment", "/* First\n * Second\n */\nlet x = 1;\nx;", "let x : i64", "First\nSecond", 4, 0},
+		{"inline block", "/* First */\nlet x = 1;\nx;", "let x : i64", "First", 2, 0},
+		{"blank line", "// Detached\n\nlet x = 1;\nx;", "let x : i64", "", 3, 0},
+		{"trailing comment", "let y = 2; // Not documentation\nlet x = 1;\nx;", "let x : i64", "", 2, 0},
+		{"other symbol", "// Other\nlet y = 2;\nlet x = 1;\nx;", "let x : i64", "", 3, 0},
+		{"comment markers in string", "let y = \"/* fake */\";\nlet x = 1;\nx;", "let x : i64", "", 2, 0},
+		{"crlf", "// First\r\n// Second\r\nlet x = 1;\r\nx;", "let x : i64", "First\nSecond", 3, 0},
+		{"local", "let f = () => {\n // local docs\n let x = 1;\n x;\n};", "let x : i64", "local docs", 3, 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := hoverForSource(tt.input, protocol.Position{Line: tt.line, Character: tt.col})
+			if err != nil || got == nil {
+				t.Fatalf("hover: %+v, %v", got, err)
+			}
+			markup, ok := got.Contents.(*protocol.MarkupContent)
+			if !ok || !strings.Contains(markup.Value, "```shark\n"+tt.signature+"\n```") {
+				t.Fatalf("signature: %+v", got.Contents)
+			}
+			_, doc, _ := strings.Cut(markup.Value, "\n```\n\n")
+			if doc != tt.doc {
+				t.Fatalf("doc: got %q want %q", doc, tt.doc)
+			}
+		})
+	}
+}
+
+func TestDefinition(t *testing.T) {
+	tests := []struct {
+		input             string
+		line, col         uint32
+		wantLine, wantCol uint32
+	}{
+		{"let x = 1;\nx;", 1, 0, 0, 4},
+		{"// doc\nlet mut x = 2;\nx;", 2, 0, 1, 8},
+		{"let f = () => {\n let x = 1;\n x;\n};", 2, 1, 1, 5},
+	}
+	for _, tt := range tests {
+		t.Run(tt.input, func(t *testing.T) {
+			sym, ok := symbolAtSource(tt.input, protocol.Position{Line: tt.line, Character: tt.col})
+			if !ok || sym.Pos == nil {
+				t.Fatal("definition not found")
+			}
+			got := sourceRange(tt.input, *sym.Pos).Start
+			if got.Line != tt.wantLine || got.Character != tt.wantCol {
+				t.Fatalf("got %+v", got)
+			}
+		})
+	}
+}
+
+func TestDiagnostics(t *testing.T) {
+	tests := []struct {
+		name, input, message string
+		line, col            uint32
+	}{
+		{"valid", "let x = 1 + 2.5;", "", 0, 0},
+		{"type error", "let x = 1 + \"a\";", "Operator '+'", 0, 10},
+		{"parser error", "let = 1;", "", 0, 0},
+		{"unknown symbol", "missing;", "", 0, 0},
+		{"unicode column", "\"😀\" + 1;", "Operator '+'", 0, 5},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := sourceDiagnostics(tt.input)
+			if tt.name == "valid" {
+				if len(got) != 0 {
+					t.Fatalf("unexpected: %+v", got)
+				}
+				return
+			}
+			if len(got) == 0 {
+				t.Fatal("missing diagnostic")
+			}
+			if tt.message != "" && (!strings.Contains(got[0].Message, tt.message) || got[0].Range.Start.Line != tt.line || got[0].Range.Start.Character != tt.col) {
+				t.Fatalf("unexpected diagnostic %+v", got[0])
+			}
+		})
+	}
+}
+
+func TestDocumentDiagnostics(t *testing.T) {
+	var published []protocol.PublishDiagnosticsParams
+	ctx := &glsp.Context{Notify: func(method string, params any) {
+		if method != "textDocument/publishDiagnostics" {
+			t.Fatalf("unexpected method %s", method)
+		}
+		published = append(published, params.(protocol.PublishDiagnosticsParams))
+	}}
+	uri := protocol.DocumentUri("file:///shark-unsaved-test.shark")
+	open := &protocol.DidOpenTextDocumentParams{TextDocument: protocol.TextDocumentItem{URI: uri, Version: 1, Text: `1 + "x";`}}
+	if err := didOpen(ctx, open); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { documentMu.Lock(); delete(documents, uri); documentMu.Unlock() })
+	change := &protocol.DidChangeTextDocumentParams{TextDocument: protocol.VersionedTextDocumentIdentifier{TextDocumentIdentifier: protocol.TextDocumentIdentifier{URI: uri}, Version: 2}, ContentChanges: []any{protocol.TextDocumentContentChangeEventWhole{Text: "let x = 2;"}}}
+	if err := didChange(ctx, change); err != nil {
+		t.Fatal(err)
+	}
+	if text, err := documentSource(uri); err != nil || text != "let x = 2;" {
+		t.Fatalf("snapshot: %q, %v", text, err)
+	}
+	if err := didClose(ctx, &protocol.DidCloseTextDocumentParams{TextDocument: protocol.TextDocumentIdentifier{URI: uri}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(published) != 3 || len(published[0].Diagnostics) == 0 || len(published[1].Diagnostics) != 0 || len(published[2].Diagnostics) != 0 {
+		t.Fatalf("unexpected notifications: %+v", published)
+	}
+}

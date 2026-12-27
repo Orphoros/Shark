@@ -23,6 +23,9 @@ func Start(port int) {
 		Initialized:            initialized,
 		Shutdown:               shutdown,
 		SetTrace:               setTrace,
+		TextDocumentDidOpen:    didOpen,
+		TextDocumentDidChange:  didChange,
+		TextDocumentDidClose:   didClose,
 		TextDocumentHover:      hover,
 		TextDocumentDefinition: definition,
 	}
@@ -34,6 +37,9 @@ func Start(port int) {
 
 func initialize(context *glsp.Context, params *protocol.InitializeParams) (any, error) {
 	capabilities := handler.CreateServerCapabilities()
+	openClose := true
+	full := protocol.TextDocumentSyncKindFull
+	capabilities.TextDocumentSync = protocol.TextDocumentSyncOptions{OpenClose: &openClose, Change: &full}
 
 	return protocol.InitializeResult{
 		Capabilities: capabilities,
