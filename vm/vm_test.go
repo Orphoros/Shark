@@ -1362,15 +1362,15 @@ func TestRegressionVMRuntimeErrors(t *testing.T) {
 		want        exception.SharkErrorCode
 	}{
 		{"computed zero divisor", "let z = 2 - 2; 7 / z;", exception.SharkErrorDivisionByZero},
-		{"wrong arithmetic type", `1 + "x"`, exception.SharkErrorMismatchedTypes},
-		{"array index wrong type", `[1]["x"]`, exception.SharkErrorNonIndexable},
-		{"scalar index", "5[0]", exception.SharkErrorNonIndexable},
+		{"wrong arithmetic type", `let f = (a, b) => { a + b; }; f(1, "x");`, exception.SharkErrorMismatchedTypes},
+		{"array index wrong type", `let f = (i) => { [1][i]; }; f("x");`, exception.SharkErrorNonIndexable},
+		{"scalar index", "let f = (a) => { a[0]; }; f(5);", exception.SharkErrorNonIndexable},
 		{"array write upper bound", "let mut a = [1]; a[1] = 2;", exception.SharkErrorIndexOutOfBounds},
 		{"array write negative", "let mut a = [1]; a[-1] = 2;", exception.SharkErrorIndexOutOfBounds},
-		{"nonhashable key", "{[1]: 2}", exception.SharkErrorNonHashable},
-		{"nonhashable lookup", `{"x": 1}[[1]]`, exception.SharkErrorNonHashable},
-		{"string minus", `"a" - "b"`, exception.SharkErrorUnknownStringOperator},
-		{"local decrement nonnumber", `let f = () => { let mut n = "x"; n--; }; f();`, exception.SharkErrorNonNumberDecrement},
+		{"nonhashable key", "let f = (k) => { {k: 2}; }; f([1]);", exception.SharkErrorNonHashable},
+		{"nonhashable lookup", `let f = (k) => { {"x": 1}[k]; }; f([1]);`, exception.SharkErrorNonHashable},
+		{"string minus", `let f = (a, b) => { a - b; }; f("a", "b");`, exception.SharkErrorUnknownStringOperator},
+		{"local decrement nonnumber", `let f = (n) => { let mut x = n; x--; }; f("x");`, exception.SharkErrorNonNumberDecrement},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1388,6 +1388,59 @@ func TestRegressionVMRuntimeErrors(t *testing.T) {
 				t.Errorf("got error code %v, want %v (%+v)", err.ErrCode, tt.want, err)
 			}
 		})
+	}
+}
+
+func TestCompilerVMOperatorAgreement(t *testing.T) {
+	operands := []struct {
+		name, source string
+		value        object.Object
+	}{
+		{"i64", "2", &object.Int64{Value: 2}},
+		{"double", "1.5", &object.Double{Value: 1.5}},
+		{"bool", "true", True},
+		{"string", `"a"`, &object.String{Value: "a"}},
+		{"array", "[1]", &object.Array{Elements: []object.Object{&object.Int64{Value: 1}}}},
+	}
+	operators := []struct {
+		text string
+		op   code.Opcode
+	}{
+		{"+", code.OpAdd}, {"-", code.OpSub}, {"*", code.OpMul}, {"/", code.OpDiv}, {"**", code.OpPower},
+		{"==", code.OpEqual}, {"!=", code.OpNotEqual}, {"<", code.OpLessThan}, {"<=", code.OpLessThanEqual},
+		{">", code.OpGreaterThan}, {">=", code.OpGreaterThanEqual}, {"&&", code.OpAnd}, {"||", code.OpOr}, {"..", code.OpRange},
+	}
+	for _, operator := range operators {
+		for _, left := range operands {
+			for _, right := range operands {
+				t.Run(left.name+operator.text+right.name, func(t *testing.T) {
+					input := left.source + " " + operator.text + " " + right.source + ";"
+					p := parser.New(lexer.New(&input))
+					program := p.ParseProgram()
+					if len(p.Errors()) != 0 {
+						t.Fatalf("parser diagnostics for %q: %+v", input, p.Errors())
+					}
+					c := compiler.New()
+					compileErr, stopped := c.Compile(program)
+					if stopped {
+						t.Fatal("compilation stopped")
+					}
+					instructions := append(code.Instructions{}, code.Make(code.OpConstant, 0)...)
+					instructions = append(instructions, code.Make(code.OpConstant, 1)...)
+					instructions = append(instructions, code.Make(operator.op)...)
+					instructions = append(instructions, code.Make(code.OpPop)...)
+					bc := &bytecode.Bytecode{Instructions: instructions, Constants: []object.Object{left.value, right.value}}
+					conf := config.NewDefaultVmConf()
+					conf.GlobalsSize = 8
+					conf.StackSize = 16
+					conf.MaxFrames = 4
+					runtimeErr := New(bc, &conf).Run()
+					if (compileErr == nil) != (runtimeErr == nil) {
+						t.Fatalf("%q: compiler error=%+v, VM error=%+v", input, compileErr, runtimeErr)
+					}
+				})
+			}
+		}
 	}
 }
 
@@ -2076,7 +2129,7 @@ func TestDoubleRuntimeErrors(t *testing.T) {
 	}{
 		{"1.0 / 0.0;", exception.SharkErrorDivisionByZero},
 		{"1.0 / -0.0;", exception.SharkErrorDivisionByZero},
-		{"1.0..2.0;", exception.SharkErrorMismatchedTypes},
+		{"let f = (a, b) => { a..b; }; f(1.0, 2.0);", exception.SharkErrorMismatchedTypes},
 	}
 	for _, tt := range tests {
 		t.Run(tt.input, func(t *testing.T) {

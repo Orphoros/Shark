@@ -21,6 +21,8 @@ puts(sumOfAP(a, d, n));
 
 type myType i64;
 
+let mut x: double = 1.0;
+
 let mut x: myType = myType(5);
 let mut y: myType = myType(10);
 

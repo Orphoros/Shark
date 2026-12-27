@@ -20,6 +20,7 @@ type Compiler struct {
 	constants        []object.Object
 	scopeIndex       int
 	customTypes      map[string]types.TSharkCustom
+	conditionalTypes map[*ast.IfExpression][]types.ISharkType
 }
 
 type EmittedInstruction struct {
@@ -121,58 +122,40 @@ func (c *Compiler) Compile(node ast.Node) (*exception.SharkError, bool) {
 				exception.NewSharkErrorCause("Cannot reassign value to a constant", node.Token.Pos),
 			), false
 		}
+		if _, err := c.unaryResult(node.Operator, symbolValueType(symbol), node.Token.Pos); err != nil {
+			return err, false
+		}
 		c.loadSymbol(symbol)
 		switch node.Operator {
 		case "++":
 			if symbol.Scope == GlobalScope {
-				c.emit(symbol.ObjType, code.OpIncrementGlobal, symbol.Index)
+				c.emit(symbolValueType(symbol), code.OpIncrementGlobal, symbol.Index)
 			} else {
-				c.emit(symbol.ObjType, code.OpIncrementLocal, symbol.Index)
+				c.emit(symbolValueType(symbol), code.OpIncrementLocal, symbol.Index)
 			}
 		case "--":
 			if symbol.Scope == GlobalScope {
-				c.emit(symbol.ObjType, code.OpDecrementGlobal, symbol.Index)
+				c.emit(symbolValueType(symbol), code.OpDecrementGlobal, symbol.Index)
 			} else {
-				c.emit(symbol.ObjType, code.OpDecrementLocal, symbol.Index)
+				c.emit(symbolValueType(symbol), code.OpDecrementLocal, symbol.Index)
 			}
 		}
 	case *ast.InfixExpression:
-		if node.Operator == "<" {
-			if err, stopped := c.Compile(node.Left); err != nil || stopped {
-				return err, stopped
-			}
-			_, isDouble := c.lastCompiledType.(types.TSharkDouble)
-			if _, ok := c.lastCompiledType.(types.TSharkI64); !ok && !isDouble {
-				return newSharkError(exception.SharkErrorTypeMismatch, c.lastCompiledType.SharkTypeString(),
-					"Use a number for comparison",
-					exception.NewSharkErrorCause(fmt.Sprintf("Cannot use type '%s' for left value comparison", c.lastCompiledType.SharkTypeString()), node.Token.Pos),
-				), false
-			}
-			if err, stopped := c.Compile(node.Right); err != nil || stopped {
-				return err, stopped
-			}
-			c.emit(types.TSharkBool{}, code.OpLessThan)
-			return nil, false
-		} else if node.Operator == "<=" {
-			if err, stopped := c.Compile(node.Left); err != nil || stopped {
-				return err, stopped
-			}
-			if err, stopped := c.Compile(node.Right); err != nil || stopped {
-				return err, stopped
-			}
-			c.emit(types.TSharkBool{}, code.OpLessThanEqual)
-			return nil, false
-		}
+		var resultType types.ISharkType
 		if node.Operator == "&&" || node.Operator == "||" {
 			if err, stopped := c.Compile(node.Left); err != nil || stopped {
 				return err, stopped
 			}
+			leftType := c.lastCompiledType
 			if node.Operator == "&&" {
 				c.emit(types.TSharkBool{}, code.OpTrue)
 				c.emit(types.TSharkBool{}, code.OpAnd)
 				branch := c.emit(types.TSharkBool{}, code.OpJumpNotTruthy, 9999)
 				if err, stopped := c.Compile(node.Right); err != nil || stopped {
 					return err, stopped
+				}
+				if _, err := c.binaryExpressionResult(node.Operator, node.Left, node.Right, leftType, c.lastCompiledType, node.Token.Pos); err != nil {
+					return err, false
 				}
 				c.emit(types.TSharkBool{}, code.OpTrue)
 				c.emit(types.TSharkBool{}, code.OpAnd)
@@ -189,6 +172,9 @@ func (c *Compiler) Compile(node ast.Node) (*exception.SharkError, bool) {
 				c.changeOperand(branch, len(c.currentInstructions()))
 				if err, stopped := c.Compile(node.Right); err != nil || stopped {
 					return err, stopped
+				}
+				if _, err := c.binaryExpressionResult(node.Operator, node.Left, node.Right, leftType, c.lastCompiledType, node.Token.Pos); err != nil {
+					return err, false
 				}
 				c.emit(types.TSharkBool{}, code.OpFalse)
 				c.emit(types.TSharkBool{}, code.OpOr)
@@ -204,23 +190,29 @@ func (c *Compiler) Compile(node ast.Node) (*exception.SharkError, bool) {
 			if err, stopped := c.Compile(node.Left); err != nil || stopped {
 				return err, stopped
 			}
+			leftType := c.lastCompiledType
 			if err, stopped := c.Compile(node.Right); err != nil || stopped {
 				return err, stopped
+			}
+			var err *exception.SharkError
+			resultType, err = c.binaryExpressionResult(node.Operator, node.Left, node.Right, leftType, c.lastCompiledType, node.Token.Pos)
+			if err != nil {
+				return err, false
 			}
 		}
 		switch node.Operator {
 		case "..":
-			c.emit(types.TSharkArray{Collection: c.lastCompiledType}, code.OpRange)
+			c.emit(resultType, code.OpRange)
 		case "+":
-			c.emit(c.lastCompiledType, code.OpAdd)
+			c.emit(resultType, code.OpAdd)
 		case "-":
-			c.emit(c.lastCompiledType, code.OpSub)
+			c.emit(resultType, code.OpSub)
 		case "*":
-			c.emit(c.lastCompiledType, code.OpMul)
+			c.emit(resultType, code.OpMul)
 		case "**":
-			c.emit(c.lastCompiledType, code.OpPower)
+			c.emit(resultType, code.OpPower)
 		case "/":
-			c.emit(c.lastCompiledType, code.OpDiv)
+			c.emit(resultType, code.OpDiv)
 		case "==":
 			c.emit(types.TSharkBool{}, code.OpEqual)
 		case "=", "+=", "-=", "*=", "/=":
@@ -257,7 +249,7 @@ func (c *Compiler) Compile(node ast.Node) (*exception.SharkError, bool) {
 						exception.NewSharkErrorCause("Variable not found for reassignment", node.Token.Pos),
 					), false
 				}
-				if !symbolLeft.ObjType.Is(symbolRight.ObjType) && !symbolLeft.VariadicType {
+				if node.Operator == "=" && !compatibleReturnType(c.resolveType(symbolLeft.ObjType), symbolValueType(symbolRight)) && !symbolLeft.VariadicType {
 					return newSharkError(exception.SharkErrorTypeMismatch, symbolRight.ObjType.SharkTypeString(),
 						"Declare the variable with 'var' keyword instead",
 						exception.NewSharkErrorCause(fmt.Sprintf("Cannot assign type '%s' to type '%s'", symbolRight.ObjType.SharkTypeString(), symbolLeft.ObjType.SharkTypeString()), node.Token.Pos),
@@ -295,23 +287,31 @@ func (c *Compiler) Compile(node ast.Node) (*exception.SharkError, bool) {
 				if err, stopped := c.Compile(node.Right); err != nil || stopped {
 					return err, stopped
 				}
-				c.emit(c.lastCompiledType, op)
+				result, err := c.binaryResult(node.Operator[:1], symbolValueType(symbolLeft), c.lastCompiledType, node.Token.Pos)
+				if err != nil {
+					return err, false
+				}
+				c.emit(result, op)
 			} else {
 				if err, stopped := c.Compile(node.Right); err != nil || stopped {
 					return err, stopped
 				}
 			}
 			resolvedSymbolType := c.resolveType(symbolLeft.ObjType)
-			if resolvedSymbolType != nil && !resolvedSymbolType.Is(c.lastCompiledType) && !symbolLeft.VariadicType {
+			if resolvedSymbolType != nil && !(compatibleReturnType(resolvedSymbolType, c.lastCompiledType) && (node.Operator != "=" || c.expressionCompatible(resolvedSymbolType, c.lastCompiledType, node.Right))) && !symbolLeft.VariadicType {
 				return newSharkError(exception.SharkErrorTypeMismatch, c.lastCompiledType.SharkTypeString(),
 					"Declare the variable with 'var' keyword instead",
 					exception.NewSharkErrorCause(fmt.Sprintf("Cannot assign type '%s' to type '%s'", c.lastCompiledType.SharkTypeString(), resolvedSymbolType.SharkTypeString()), node.Token.Pos),
 				), false
 			}
 			c.emit(c.lastCompiledType, localitySet, index)
-			c.emit(c.lastCompiledType, localityGet, index)
+			c.emit(symbolValueType(symbolLeft), localityGet, index)
 		case "!=":
 			c.emit(types.TSharkBool{}, code.OpNotEqual)
+		case "<":
+			c.emit(types.TSharkBool{}, code.OpLessThan)
+		case "<=":
+			c.emit(types.TSharkBool{}, code.OpLessThanEqual)
 		case ">":
 			c.emit(types.TSharkBool{}, code.OpGreaterThan)
 		case ">=":
@@ -333,7 +333,11 @@ func (c *Compiler) Compile(node ast.Node) (*exception.SharkError, bool) {
 			if err, stopped := c.Compile(node.Right); err != nil || stopped {
 				return err, stopped
 			}
-			c.emit(c.lastCompiledType, code.OpMinus)
+			result, err := c.unaryResult(node.Operator, c.lastCompiledType, node.Token.Pos)
+			if err != nil {
+				return err, false
+			}
+			c.emit(result, code.OpMinus)
 		case "++":
 			if node.RightIdent == nil {
 				return newSharkError(exception.SharkErrorIdentifierExpected, node.Token.Literal,
@@ -354,12 +358,16 @@ func (c *Compiler) Compile(node ast.Node) (*exception.SharkError, bool) {
 					exception.NewSharkErrorCause("Cannot reassign value to a constant", node.Token.Pos),
 				), false
 			}
+			if _, err := c.unaryResult(node.Operator, symbolValueType(symbol), node.Token.Pos); err != nil {
+				return err, false
+			}
 			if symbol.Scope == GlobalScope {
 				c.emit(symbol.ObjType, code.OpIncrementGlobal, symbol.Index)
 			} else {
 				c.emit(symbol.ObjType, code.OpIncrementLocal, symbol.Index)
 			}
 			c.loadSymbol(symbol)
+			c.lastCompiledType = symbolValueType(symbol)
 		case "--":
 			if node.RightIdent == nil {
 				return newSharkError(exception.SharkErrorIdentifierExpected, node.Token.Literal,
@@ -380,17 +388,25 @@ func (c *Compiler) Compile(node ast.Node) (*exception.SharkError, bool) {
 					exception.NewSharkErrorCause("Cannot reassign value to a constant", node.Token.Pos),
 				), false
 			}
+			if _, err := c.unaryResult(node.Operator, symbolValueType(symbol), node.Token.Pos); err != nil {
+				return err, false
+			}
 			if symbol.Scope == GlobalScope {
 				c.emit(symbol.ObjType, code.OpDecrementGlobal, symbol.Index)
 			} else {
 				c.emit(symbol.ObjType, code.OpDecrementLocal, symbol.Index)
 			}
 			c.loadSymbol(symbol)
+			c.lastCompiledType = symbolValueType(symbol)
 		case "...":
 			if err, stopped := c.Compile(node.Right); err != nil || stopped {
 				return err, stopped
 			}
-			c.emit(types.TSharkArray{Collection: c.lastCompiledType}, code.OpSpread)
+			result, err := c.unaryResult(node.Operator, c.lastCompiledType, node.Token.Pos)
+			if err != nil {
+				return err, false
+			}
+			c.emit(result, code.OpSpread)
 		default:
 			return newSharkError(exception.SharkErrorUnknownOperator, node.Operator,
 				"Try using an other operator",
@@ -442,12 +458,13 @@ func (c *Compiler) Compile(node ast.Node) (*exception.SharkError, bool) {
 		}
 		afterAlternativePos := len(c.currentInstructions())
 		c.changeOperand(jumpPos, afterAlternativePos)
+		c.rememberConditionalTypes(node, consequenceType, alternativeType, consequenceReturns, alternativeReturns)
 		switch {
 		case consequenceReturns:
 			c.lastCompiledType = alternativeType
 		case alternativeReturns:
 			c.lastCompiledType = consequenceType
-		case compatibleReturnType(consequenceType, alternativeType) && compatibleReturnType(alternativeType, consequenceType):
+		case typeName(consequenceType) == typeName(alternativeType):
 			c.lastCompiledType = consequenceType
 		default:
 			c.lastCompiledType = types.TSharkAny{}
@@ -490,8 +507,8 @@ func (c *Compiler) Compile(node ast.Node) (*exception.SharkError, bool) {
 		statementType := c.lastCompiledType
 		// check if node type is the same as the given type
 		resolvedType := c.resolveType(node.Name.DefinedType)
-		if resolvedType != nil && !resolvedType.Is(c.lastCompiledType) {
-			if !node.Name.DefinedType.Is(c.lastCompiledType) {
+		if resolvedType != nil && !c.expressionCompatible(resolvedType, c.lastCompiledType, node.Value) {
+			if !c.expressionCompatible(node.Name.DefinedType, c.lastCompiledType, node.Value) {
 				return newSharkError(exception.SharkErrorTypeMismatch, c.lastCompiledType.SharkTypeString(),
 					"Check the type of the value",
 					exception.NewSharkErrorCause(fmt.Sprintf("Cannot assign type '%s' to type '%s'", c.lastCompiledType.SharkTypeString(), node.Name.DefinedType.SharkTypeString()), node.Token.Pos),
@@ -499,6 +516,12 @@ func (c *Compiler) Compile(node ast.Node) (*exception.SharkError, bool) {
 			}
 
 			statementType = node.Name.DefinedType
+		}
+		if resolvedType != nil {
+			// Keep the actual signature when the annotation is the generic func type.
+			if f, ok := resolvedType.(types.TSharkFuncType); !ok || f.ArgsList != nil || f.ReturnT != nil {
+				statementType = resolvedType
+			}
 		}
 		symbol = c.symbolTable.Define(node.Name.Value, node.Name.Mutable, node.Name.IsVariadic, statementType, &node.Name.Token.Pos)
 
@@ -571,7 +594,7 @@ func (c *Compiler) Compile(node ast.Node) (*exception.SharkError, bool) {
 			), false
 		}
 		c.loadSymbol(symbol)
-		c.lastCompiledType = symbol.ObjType
+		c.lastCompiledType = symbolValueType(symbol)
 	case *ast.StringLiteral:
 		str := &object.String{Value: node.Value}
 		c.emit(types.TSharkString{}, code.OpConstant, c.addConstant(str))
@@ -583,10 +606,8 @@ func (c *Compiler) Compile(node ast.Node) (*exception.SharkError, bool) {
 			}
 			if elementType == nil {
 				elementType = c.lastCompiledType
-			} else if !elementType.Is(c.lastCompiledType) && !elementType.Is(types.TSharkAny{}) {
+			} else if typeName(elementType) != typeName(c.lastCompiledType) {
 				elementType = types.TSharkAny{}
-			} else {
-				elementType = c.lastCompiledType
 			}
 
 		}
@@ -613,22 +634,21 @@ func (c *Compiler) Compile(node ast.Node) (*exception.SharkError, bool) {
 			if err, stopped := c.Compile(key); err != nil || stopped {
 				return err, stopped
 			}
+			if err := c.checkHashKey(c.lastCompiledType, key.TokenPos()); err != nil {
+				return err, false
+			}
 			if keyType == nil {
 				keyType = c.lastCompiledType
-			} else if !keyType.Is(c.lastCompiledType) && !keyType.Is(types.TSharkAny{}) {
+			} else if typeName(keyType) != typeName(c.lastCompiledType) {
 				keyType = types.TSharkAny{}
-			} else {
-				keyType = c.lastCompiledType
 			}
 			if err, stopped := c.Compile(node.Pairs[key]); err != nil || stopped {
 				return err, stopped
 			}
 			if valueType == nil {
 				valueType = c.lastCompiledType
-			} else if !valueType.Is(c.lastCompiledType) && !valueType.Is(types.TSharkAny{}) {
+			} else if typeName(valueType) != typeName(c.lastCompiledType) {
 				valueType = types.TSharkAny{}
-			} else {
-				valueType = c.lastCompiledType
 			}
 		}
 
@@ -644,28 +664,21 @@ func (c *Compiler) Compile(node ast.Node) (*exception.SharkError, bool) {
 			return err, stopped
 		}
 
-		switch collection := indexValueType.(type) {
-		case types.TSharkArray:
-			indexValueType = collection.Collection
-		case types.TSharkHashMap:
-			indexValueType = collection.Collects
-		case types.TSharkString:
-			indexValueType = types.TSharkString{}
-		default:
-			indexValueType = types.TSharkAny{}
-		}
-		if indexValueType == nil {
-			indexValueType = types.TSharkAny{}
+		indexValueType, err := c.indexResult(indexValueType, c.lastCompiledType, false, node.Token.Pos)
+		if err != nil {
+			return err, false
 		}
 		c.emit(indexValueType, code.OpIndex)
 	case *ast.IndexAssignExpression:
 		if err, stopped := c.Compile(node.Value); err != nil || stopped {
 			return err, stopped
 		}
+		assignedType := c.lastCompiledType
 
 		if err, stopped := c.Compile(node.Left); err != nil || stopped {
 			return err, stopped
 		}
+		collectionType := c.lastCompiledType
 
 		// if value is an identifier, check if it is mutable
 		ident, ok := node.Left.(*ast.Identifier)
@@ -688,7 +701,14 @@ func (c *Compiler) Compile(node ast.Node) (*exception.SharkError, bool) {
 		if err, stopped := c.Compile(node.Index); err != nil || stopped {
 			return err, stopped
 		}
-		c.emit(c.lastCompiledType, code.OpIndexAssign)
+		elementType, err := c.indexResult(collectionType, c.lastCompiledType, true, node.Token.Pos)
+		if err != nil {
+			return err, false
+		}
+		if !compatibleReturnType(elementType, assignedType) {
+			return typeCheckError(node.Token.Pos, fmt.Sprintf("Expected indexed value type '%s', got '%s'", typeName(elementType), typeName(assignedType)), assignedType), false
+		}
+		c.emit(collectionType, code.OpIndexAssign)
 	case *ast.FunctionLiteral:
 		c.enterScope()
 		numDefaults := 0
@@ -713,11 +733,14 @@ func (c *Compiler) Compile(node ast.Node) (*exception.SharkError, bool) {
 				if paramType == nil {
 					paramType = types.TSharkOptional{Type: c.lastCompiledType}
 				}
+				if _, ok := paramType.(types.TSharkOptional); !ok {
+					paramType = types.TSharkOptional{Type: paramType}
+				}
 				resolvedParamType := c.resolveType(paramType)
-				if resolvedParamType != nil && !resolvedParamType.Is(c.lastCompiledType) {
+				if resolvedParamType != nil && !c.expressionCompatible(resolvedParamType, c.lastCompiledType, *param.DefaultValue) {
 					return newSharkError(exception.SharkErrorTypeMismatch, c.lastCompiledType.SharkTypeString(),
 						"Check the type of the default value",
-						exception.NewSharkErrorCause(fmt.Sprintf("Cannot assign type '%s' to type '%s'", c.lastCompiledType.SharkTypeString(), resolvedParamType.SharkTypeString()), node.Token.Pos),
+						exception.NewSharkErrorCause(fmt.Sprintf("Cannot assign type '%s' to type '%s'", c.lastCompiledType.SharkTypeString(), resolvedParamType.SharkTypeString()), (*param.DefaultValue).TokenPos()),
 					), false
 				}
 				symbol := c.symbolTable.Define(param.Value, param.Mutable, param.IsVariadic, paramType, &param.Token.Pos)
@@ -759,12 +782,15 @@ func (c *Compiler) Compile(node ast.Node) (*exception.SharkError, bool) {
 		}
 
 		if c.lastInstructionIs(code.OpPop) {
-			if err := c.checkReturnContract(c.lastCompiledType, node.Token.Pos); err != nil {
+			if err := c.checkExpressionReturn(lastBlockExpression(node.Body), c.lastCompiledType, node.Token.Pos); err != nil {
 				return err, false
 			}
 			c.replaceLastPopWithReturn()
 		}
 		if !c.lastInstructionIs(code.OpReturnValue) {
+			if err := c.checkReturnContract(types.TSharkNull{}, node.Token.Pos); err != nil {
+				return err, false
+			}
 			c.emit(c.lastCompiledType, code.OpReturn)
 		}
 		freeSymbols := c.symbolTable.FreeSymbols
@@ -794,7 +820,7 @@ func (c *Compiler) Compile(node ast.Node) (*exception.SharkError, bool) {
 			return err, stopped
 		}
 
-		if err := c.checkReturnContract(c.lastCompiledType, node.Token.Pos); err != nil {
+		if err := c.checkExpressionReturn(node.ReturnValue, c.lastCompiledType, node.Token.Pos); err != nil {
 			return err, false
 		}
 		c.emit(c.lastCompiledType, code.OpReturnValue)
@@ -835,7 +861,16 @@ func (c *Compiler) Compile(node ast.Node) (*exception.SharkError, bool) {
 		if err, stopped := c.Compile(node.Function); err != nil || stopped {
 			return err, stopped
 		}
-		funcType := c.lastCompiledType
+		if c.operandKind(c.lastCompiledType) == unknownOperand {
+			for _, arg := range node.Arguments {
+				if err, stopped := c.Compile(arg); err != nil || stopped {
+					return err, stopped
+				}
+			}
+			c.emit(types.TSharkAny{}, code.OpCall, len(node.Arguments))
+			return nil, false
+		}
+		funcType := c.operandType(c.lastCompiledType)
 		funcType, ok := funcType.(types.TSharkFuncType)
 		if !ok {
 			return newSharkError(exception.SharkErrorNotCallable, nil,
@@ -844,6 +879,15 @@ func (c *Compiler) Compile(node ast.Node) (*exception.SharkError, bool) {
 			), false
 		}
 
+		if f := funcType.(types.TSharkFuncType); f.ArgsList == nil && f.ReturnT == nil {
+			for _, arg := range node.Arguments {
+				if err, stopped := c.Compile(arg); err != nil || stopped {
+					return err, stopped
+				}
+			}
+			c.emit(types.TSharkAny{}, code.OpCall, len(node.Arguments))
+			return nil, false
+		}
 		optionalCount := 0
 
 		for _, arg := range funcType.(types.TSharkFuncType).ArgsList {
@@ -869,15 +913,19 @@ func (c *Compiler) Compile(node ast.Node) (*exception.SharkError, bool) {
 				i = 0
 			}
 			argType := funcType.(types.TSharkFuncType).ArgsList[i]
-			if !argType.Is(c.lastCompiledType) {
+			if !c.expressionCompatible(c.resolveType(argType), c.lastCompiledType, arg) {
 				return newSharkError(exception.SharkErrorTypeMismatch, c.lastCompiledType.SharkTypeString(),
 					"Check the type of the argument",
-					exception.NewSharkErrorCause(fmt.Sprintf("Expected type '%s' for argument %d, but got type '%s'.", argType.SharkTypeString(), i+1, c.lastCompiledType.SharkTypeString()), node.Token.Pos),
+					exception.NewSharkErrorCause(fmt.Sprintf("Expected type '%s' for argument %d, but got type '%s'.", argType.SharkTypeString(), i+1, c.lastCompiledType.SharkTypeString()), arg.TokenPos()),
 				), false
 			}
 		}
 
-		c.emit(funcType.(types.TSharkFuncType).ReturnT, code.OpCall, len(node.Arguments))
+		returnType := funcType.(types.TSharkFuncType).ReturnT
+		if returnType == nil {
+			returnType = types.TSharkAny{}
+		}
+		c.emit(returnType, code.OpCall, len(node.Arguments))
 	}
 
 	return nil, false

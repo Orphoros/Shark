@@ -46,6 +46,23 @@ func compatibleReturnType(expected, actual types.ISharkType) bool {
 		return ok && compatibleReturnType(want.Collection, got.Collection)
 	case types.TSharkOptional:
 		return compatibleReturnType(want.Type, actual)
+	case types.TSharkSpread:
+		return compatibleReturnType(want.Type, actual)
+	case types.TSharkHashMap:
+		got, ok := actual.(types.TSharkHashMap)
+		return ok && compatibleReturnType(want.Indexes, got.Indexes) && compatibleReturnType(want.Collects, got.Collects)
+	case types.TSharkTuple:
+		got, ok := actual.(types.TSharkTuple)
+		if !ok { return false }
+		if want.Collection == nil || got.Collection == nil { return true }
+		if len(want.Collection) != len(got.Collection) { return false }
+		for i := range want.Collection {
+			if !compatibleReturnType(want.Collection[i], got.Collection[i]) { return false }
+		}
+		return true
+	case types.TSharkCustom:
+		got, ok := actual.(types.TSharkCustom)
+		return ok && want.Name == got.Name && compatibleReturnType(want.Enclosed, got.Enclosed)
 	}
 	return expected.Is(actual)
 }

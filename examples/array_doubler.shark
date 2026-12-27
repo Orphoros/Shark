@@ -1,6 +1,7 @@
 let a = [1, 2, 10, 4];
 
-let double = (x = 20): i64 => { x * 2 };
+// Doubles a number
+let funcDouble = (x = 20): i64 => { x * 2 };
 
 let map = (arr: array<i64>, f: func<(i64?)->i64>): array<i64> => {
     let iter = (arr: array<i64>, accumulated: array<i64>): array<i64> => {
@@ -13,7 +14,7 @@ let map = (arr: array<i64>, f: func<(i64?)->i64>): array<i64> => {
     iter(arr, []);
 };
 
-let result = map(a, double);
+let result = map(a, funcDouble);
 
 // Print original array
 puts(a);
