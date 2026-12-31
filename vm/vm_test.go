@@ -2163,7 +2163,7 @@ func TestStructExecution(t *testing.T) {
 		{"default", base + `let x:S={1.25,true}; x.c;`, "10", false},
 		{"explicit optional", base + `let x:S={1.25,true,42}; x.c;`, "42", false},
 		{"mutation", base + `let x:S={1.25,true}; x.b=false; x.b;`, "false", false},
-		{"typeof", base + `let x:S={1.25,true}; typeof(x);`, "struct<a:double,b:bool,c:i64?>", false},
+		{"typeof", base + `let x:S={1.25,true}; typeof(x);`, "struct<a:double?,b:bool,c:i64?>", false},
 		{"no mut in typeof", `type S struct<mut a:i64>; let x:S={1}; typeof(x);`, "struct<a:i64>", false},
 		{"empty", `type S struct<>; let x:S={}; typeof(x);`, "struct<>", false},
 		{"named optional before required", `type S struct<a:i64?=7,b:bool>; let x:S={b:true}; x.a;`, "7", false},

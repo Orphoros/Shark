@@ -3,6 +3,7 @@ package compiler
 import (
 	"bytes"
 	"fmt"
+	"reflect"
 	"shark/ast"
 	"shark/code"
 	"shark/exception"
@@ -1954,7 +1955,7 @@ func TestStructTypeChecking(t *testing.T) {
 		{"override optional", base + `let x:S={1.25,true,20};`, true},
 		{"mutate", base + `let x:S={1.25,true}; x.b=false;`, true},
 		{"read typed field", base + `let x:S={1.25,true}; let n:i64=x.c;`, true},
-		{"required default is still required", base + `let x:S={b:true};`, false},
+		{"implicit default can be omitted", base + `let x:S={b:true};`, true},
 		{"missing mutable", base + `let x:S={a:2.5};`, false},
 		{"missing positional", base + `let x:S={2.5};`, false},
 		{"too many positional", base + `let x:S={1.25,true,10,20};`, false},
@@ -2236,4 +2237,74 @@ func testIntegerObject(expected int64, actual object.Object) error {
 	}
 
 	return nil
+}
+
+func TestImplicitStructDefaults(t *testing.T) {
+	cases := []struct {
+		name, input, explicit string
+		wantErr               exception.SharkErrorCode
+	}{
+		{"reported_method", `type P struct<name,mut age,greet=()=>{puts(this.name," is ",this.age," years old!");}>; let p:P={"Peter",26}; p.greet();`, `type P struct<name,mut age,greet?=()=>{puts(this.name," is ",this.age," years old!");}>; let p:P={"Peter",26}; p.greet();`, 0},
+		{"receiver_and_typeof", `type S struct<mut a:i64,get=()=>{this.a;}>; let x:S={1}; x.a=5; x.get(); typeof(x);`, `type S struct<mut a:i64,get?=()=>{this.a;}>; let x:S={1}; x.a=5; x.get(); typeof(x);`, 0},
+		{"typed_scalar", `type S struct<a:i64=7>; let x:S={}; let n:i64=x.a; typeof(x);`, `type S struct<a:i64?=7>; let x:S={}; let n:i64=x.a; typeof(x);`, 0},
+		{"inferred_scalar", `type S struct<a=7>; let x:S={}; let n:i64=x.a;`, `type S struct<a?=7>; let x:S={}; let n:i64=x.a;`, 0},
+		{"named_before_required", `type S struct<a:i64=7,b:bool>; let x:S={b:true}; x.a;`, `type S struct<a:i64?=7,b:bool>; let x:S={b:true}; x.a;`, 0},
+		{"scalar_override", `type S struct<a:i64=7>; let x:S={a:9}; x.a;`, `type S struct<a:i64?=7>; let x:S={a:9}; x.a;`, 0},
+		{"method_override", `type S struct<a:i64,get=()=>{this.a;}>; let x:S={1,()=>{9;}}; x.get();`, `type S struct<a:i64,get?=()=>{this.a;}>; let x:S={1,()=>{9;}}; x.get();`, 0},
+		{"fresh_nested_default", `type A struct<mut a:i64>; type B struct<inner:A={1}>; let x:B={}; let y:B={}; x.inner.a=4; y.inner.a;`, `type A struct<mut a:i64>; type B struct<inner:A?={1}>; let x:B={}; let y:B={}; x.inner.a=4; y.inner.a;`, 0},
+		{"lexical_capture", `let f=(offset:i64)=>{type S struct<a:i64,get=()=>{offset+this.a;}>; let x:S={2}; x.get();}; f(5);`, `let f=(offset:i64)=>{type S struct<a:i64,get?=()=>{offset+this.a;}>; let x:S={2}; x.get();}; f(5);`, 0},
+		{"same_struct_identity", `type A struct<a:i64=1>; type B struct<a:i64?=2>; let x:A={}; let y:B=x;`, `type A struct<a:i64?=1>; type B struct<a:i64?=2>; let x:A={}; let y:B=x;`, 0},
+		{"mutable_default_supplied", `type S struct<mut a:i64=1>; let x:S={2}; x.a=3;`, `type S struct<mut a:i64=1>; let x:S={2}; x.a=3;`, 0},
+		{"required_without_default", `type S struct<a:i64,b=2>; let x:S={};`, "", exception.SharkErrorTypeMismatch},
+		{"mutable_default_still_required", `type S struct<mut a:i64=1>; let x:S={};`, "", exception.SharkErrorTypeMismatch},
+		{"explicit_mutable_optional_still_required", `type S struct<mut a:i64?=1>; let x:S={};`, "", exception.SharkErrorTypeMismatch},
+		{"optional_without_default", `type S struct<a:i64?>;`, "", exception.SharkErrorTypeMismatch},
+		{"invalid_default_even_if_overridden", `type S struct<a:i64=true>; let x:S={1};`, "", exception.SharkErrorTypeMismatch},
+		{"invalid_override", `type S struct<a=1>; let x:S={a:true};`, "", exception.SharkErrorTypeMismatch},
+		{"invalid_method_receiver", `type S struct<a:i64,get=()=>{this.missing;}>;`, "", exception.SharkErrorTypeMismatch},
+		{"immutable_default", `type S struct<a=1>; let x:S={}; x.a=2;`, "", exception.SharkErrorImmutableValue},
+		{"required_shape_distinct", `type A struct<a:i64>; type B struct<a:i64=1>; let x:A={1}; let y:B=x;`, "", exception.SharkErrorTypeMismatch},
+	}
+	compile := func(t *testing.T, input string) (*Compiler, *exception.SharkError) {
+		t.Helper()
+		p := parser.New(lexer.New(&input))
+		program := p.ParseProgram()
+		if len(p.Errors()) != 0 {
+			t.Fatalf("unexpected parser errors: %+v", p.Errors())
+		}
+		c := New()
+		err, stopped := c.Compile(program)
+		if stopped {
+			t.Fatal("compilation stopped unexpectedly")
+		}
+		return c, err
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.explicit == "" {
+				_, err := compile(t, tc.input)
+				if err == nil || err.ErrCode != tc.wantErr {
+					t.Fatalf("expected error %v, got %+v", tc.wantErr, err)
+				}
+				return
+			}
+			want, err := compile(t, tc.explicit)
+			if err != nil {
+				t.Fatalf("explicit reference failed: %+v", err)
+			}
+			got, err := compile(t, tc.input)
+			if err != nil {
+				if tc.name == "reported_method" && err.ErrCode == exception.SharkErrorTypeMismatch {
+					def, ok := got.lookupStruct("P")
+					if ok && !def.Schema.Fields[2].Optional {
+						t.Fatalf("reproduced: defaulted greet is still required: %+v", err)
+					}
+				}
+				t.Fatalf("implicit default failed: %+v", err)
+			}
+			if !reflect.DeepEqual(got.Bytecode(), want.Bytecode()) {
+				t.Fatalf("implicit and explicit defaults emitted different bytecode:\n%s\nwant:\n%s", got.Bytecode().ToString(), want.Bytecode().ToString())
+			}
+		})
+	}
 }

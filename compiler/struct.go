@@ -118,7 +118,7 @@ func (c *Compiler) compileStructDefinition(node *ast.StructDefinition) (*excepti
 		if !c.knownStructFieldType(typ) {
 			return structError(field.Token.Pos, "Unknown field type: "+typeName(typ)), false
 		}
-		f := types.TSharkStructField{Name: field.Name, Mutable: field.Mutable, Optional: field.Optional, Infer: typ == nil}
+		f := types.TSharkStructField{Name: field.Name, Mutable: field.Mutable, Optional: field.Optional || (field.Default != nil && !field.Mutable), Infer: typ == nil}
 		f.SetType(typ)
 		def.Schema.Fields = append(def.Schema.Fields, f)
 	}
@@ -191,7 +191,7 @@ func (c *Compiler) compileStructDefinition(node *ast.StructDefinition) (*excepti
 			instructions := c.leaveScope()
 			c.symbolTable.Inner = savedInner
 			// Only omittable fields need a runtime default. The other defaults are checked above, but never silently substitute required values.
-			if field.Optional && !field.Mutable {
+			if f.Optional && !f.Mutable {
 				for _, symbol := range free {
 					c.loadSymbol(symbol)
 				}
