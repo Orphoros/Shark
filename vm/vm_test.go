@@ -2490,3 +2490,64 @@ func testIntegerObject(expected int64, actual object.Object) error {
 	}
 	return nil
 }
+
+func TestFunctionSignatureOptionality(t *testing.T) {
+	tests := []struct {
+		name, input string
+		want        interface{}
+	}{
+		{"reported_mismatch", `let d: func<(i64)->i64> = (mut x: i64? = 1): i64 => { x + 10; };`, nil},
+		{"reverse_mismatch", `let d: func<(i64?)->i64> = (x: i64): i64 => { x + 10; };`, nil},
+		{"implicit_optional_marker", `let d: func<(i64)->i64> = (x: i64 = 1): i64 => { x + 10; };`, nil},
+		{"inferred_default_type", `let d: func<(i64)->i64> = (x = 1): i64 => { x + 10; };`, nil},
+		{"later_parameter_mismatch", `let d: func<(i64,i64)->i64> = (x: i64, y: i64? = 1): i64 => { x + y; };`, nil},
+		{"different_optional_base_types", `let d: func<(i64?)->i64> = (x: bool? = true): i64 => { 1; };`, nil},
+		{"different_return_type", `let d: func<(i64?)->bool> = (x: i64? = 1): i64 => { x + 10; };`, nil},
+		{"different_arity", `let d: func<(i64,i64?)->i64> = (x: i64): i64 => { x; };`, nil},
+		{"identifier_initializer", `let f = (x: i64? = 1): i64 => { x + 10; }; let d: func<(i64)->i64> = f;`, nil},
+		{"reassignment", `let mut d: func<(i64)->i64> = (x: i64): i64 => { x; }; d = (x: i64? = 1): i64 => { x; };`, nil},
+		{"callback_mismatch", `let apply = (f: func<(i64?)->i64>): i64 => { f(); }; apply((x: i64): i64 => { x; });`, nil},
+		{"returned_function_mismatch", `let factory = (): func<(i64)->i64> => { (x: i64? = 1): i64 => { x + 10; }; };`, nil},
+		{"required_any_is_not_optional", `let d: func<(any)->i64> = (x: i64? = 1): i64 => { x; };`, nil},
+		{"matching_required", `let d: func<(i64)->i64> = (x: i64): i64 => { x + 10; }; d(2);`, 12},
+		{"matching_optional_typeof", `let d: func<(i64?)->i64> = (mut x: i64? = 1): i64 => { x + 10; }; typeof(d);`, "func<(i64?)->i64>"},
+		{"matching_optional_calls", `let d: func<(i64?)->i64> = (x: i64? = 1): i64 => { let n: i64 = x; n + 10; }; d(2) + d();`, 23},
+		{"matching_inferred_default", `let d: func<(i64?)->i64> = (x = 1): i64 => { x + 10; }; d();`, 11},
+		{"inferred_signature_typeof", `let d = (mut x: i64? = 1): i64 => { x + 10; }; typeof(d);`, "func<(i64?)->i64>"},
+		{"matching_callback", `let apply = (f: func<(i64?)->i64>): i64 => { f(); }; apply((x: i64? = 1): i64 => { x + 10; });`, 11},
+		{"matching_returned_function", `let factory = (): func<(i64?)->i64> => { (x: i64? = 1): i64 => { x + 10; }; }; factory()();`, 11},
+		{"dynamic_annotation_preserves_typeof", `let d: func<(any?)->i64> = (x: i64? = 1): i64 => { x; }; typeof(d);`, "func<(i64?)->i64>"},
+		{"ordinary_optional_value", `let n: i64? = 1; let x: i64 = n; x;`, 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := parser.New(lexer.New(&tt.input))
+			program := p.ParseProgram()
+			if len(p.Errors()) != 0 {
+				t.Fatalf("unexpected parser errors: %+v", p.Errors())
+			}
+			c := compiler.New()
+			err, stopped := c.Compile(program)
+			if stopped {
+				t.Fatal("compilation stopped unexpectedly")
+			}
+			if tt.want == nil {
+				if err == nil {
+					t.Fatal("compiler accepted mismatched function signature")
+				}
+				if err.ErrCode != exception.SharkErrorTypeMismatch {
+					t.Fatalf("expected type mismatch, got %+v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected compiler error: %+v", err)
+			}
+			machine := NewDefault(c.Bytecode())
+			if err := machine.Run(); err != nil {
+				t.Fatalf("unexpected runtime error: %+v", err)
+			}
+			testExpectedObject(t, tt.want, machine.LastPoppedStackElem())
+		})
+	}
+}
