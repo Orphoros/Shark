@@ -182,6 +182,8 @@ func (b *Bytecode) ToString() string {
 				fmt.Fprintf(&buf, "| \t%s\n", line)
 			}
 			fmt.Fprintf(&buf, "| }\n")
+		case *object.StructLayout:
+			fmt.Fprintf(&buf, "| %04d struct: %s\n", i, constant.Inspect())
 		case *object.String:
 			fmt.Fprintf(&buf, "| %04d %s: \"%s\"\n", i, constant.Type().SharkTypeString(), constant.Inspect())
 		default:

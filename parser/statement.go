@@ -24,7 +24,7 @@ func (p *Parser) parseStatement() ast.Statement {
 	}
 }
 
-func (p *Parser) parseTypeDefinitionStatement() *ast.TypeDefinition {
+func (p *Parser) parseTypeDefinitionStatement() ast.Statement {
 	stmt := &ast.TypeDefinition{Token: p.curToken}
 
 	if !p.expectPeek(token.IDENT) {
@@ -32,6 +32,10 @@ func (p *Parser) parseTypeDefinitionStatement() *ast.TypeDefinition {
 	}
 
 	stmt.Name = p.curToken.Literal
+	if p.peekTokenIs(token.STRUCT) {
+		p.nextToken()
+		return p.parseStructDefinition(stmt.Token, stmt.Name)
+	}
 
 	p.nextToken()
 	stmt.BaseType = p.parseType()

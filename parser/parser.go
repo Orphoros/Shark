@@ -48,6 +48,7 @@ var precedence = map[token.Type]int{
 	token.ASTERISK:    PRODUCT,
 	token.LPAREN:      CALL,
 	token.LBRACKET:    INDEX,
+	token.DOT:         INDEX,
 	token.PLUS_PLUS:   POSTFIX,
 	token.MINUS_MINUS: POSTFIX,
 	token.RANGE:       ASSIGN,
@@ -72,6 +73,7 @@ type Parser struct {
 	errors          []exception.SharkError
 	curToken        token.Token
 	peekToken       token.Token
+	structDefault   bool
 }
 
 // Creates a new Shark parser. It takes a lexer as input.
@@ -89,6 +91,7 @@ func New(l *lexer.Lexer) *Parser {
 	p.postfixParseFns = make(map[token.Type]postfixParseFn)
 
 	p.registerPrefix(token.IDENT, p.parseIdentifier)
+	p.registerPrefix(token.THIS, p.parseThisExpression)
 	p.registerPrefix(token.INT, p.parseIntegerLiteral)
 	p.registerPrefix(token.DOUBLE, p.parseDoubleLiteral)
 	p.registerPrefix(token.BANG, p.parsePrefixExpression)
@@ -120,6 +123,7 @@ func New(l *lexer.Lexer) *Parser {
 	p.registerPrefix(token.STRING, p.parseStringLiteral)
 	p.registerPrefix(token.LBRACKET, p.parseArrayLiteral)
 	p.registerInfix(token.LBRACKET, p.parseIndexExpression)
+	p.registerInfix(token.DOT, p.parseMemberExpression)
 	p.registerPrefix(token.LBRACE, p.parseHashLiteral)
 	p.registerPostfix(token.MINUS_MINUS, p.parsePostfixExpression)
 	p.registerPostfix(token.PLUS_PLUS, p.parsePostfixExpression)

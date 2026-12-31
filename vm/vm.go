@@ -81,6 +81,10 @@ func (vm *VM) Run() *exception.SharkError {
 		}
 
 		switch op {
+		case code.OpStruct, code.OpGetField, code.OpSetField:
+			if err := vm.executeStruct(op, ins, ip); err != nil {
+				return err
+			}
 		case code.OpConstant:
 			constIndex := code.ReadUint16(ins[ip+1:])
 			vm.currentFrame().ip += 2

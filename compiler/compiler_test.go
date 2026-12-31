@@ -9,6 +9,7 @@ import (
 	"shark/lexer"
 	"shark/object"
 	"shark/parser"
+	"shark/types"
 	"testing"
 )
 
@@ -1940,6 +1941,212 @@ func TestDoubleCompilation(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestStructTypeChecking(t *testing.T) {
+	const base = `type S struct<a:double=4.32,mut b:bool,c:i64?=10,>; `
+	cases := []struct {
+		name, input string
+		valid       bool
+	}{
+		{"named", base + `let x:S={b:true,a:23.56}; x.b;`, true},
+		{"positional", base + `let x:S={1.25,true};`, true},
+		{"override optional", base + `let x:S={1.25,true,20};`, true},
+		{"mutate", base + `let x:S={1.25,true}; x.b=false;`, true},
+		{"read typed field", base + `let x:S={1.25,true}; let n:i64=x.c;`, true},
+		{"required default is still required", base + `let x:S={b:true};`, false},
+		{"missing mutable", base + `let x:S={a:2.5};`, false},
+		{"missing positional", base + `let x:S={2.5};`, false},
+		{"too many positional", base + `let x:S={1.25,true,10,20};`, false},
+		{"unknown field", base + `let x:S={a:1.25,b:true,z:1};`, false},
+		{"duplicate initializer", base + `let x:S={a:1.25,b:true,a:2.5};`, false},
+		{"nonidentifier key", base + `let x:S={"a":1.25,b:true};`, false},
+		{"wrong positional type", base + `let x:S={true,1.25};`, false},
+		{"wrong named type", base + `let x:S={a:1.25,b:2};`, false},
+		{"wrong optional type", base + `let x:S={a:1.25,b:true,c:false};`, false},
+		{"immutable field", base + `let x:S={1.25,true}; x.c=10;`, false},
+		{"immutable required field", base + `let x:S={1.25,true}; x.a=5.0;`, false},
+		{"wrong assignment type", base + `let x:S={1.25,true}; x.b=10;`, false},
+		{"new field assignment", base + `let x:S={1.25,true}; x.z=10;`, false},
+		{"unknown read", base + `let x:S={1.25,true}; x.z;`, false},
+		{"wrong read type", base + `let x:S={1.25,true}; let n:i64=x.b;`, false},
+		{"nonstruct member", `let x=1; x.a;`, false},
+		{"positional without expected type", `let x={1,2};`, false},
+		{"optional without default", `type S struct<a:i64?>;`, false},
+		{"untyped optional without default", `type S struct<a?>;`, false},
+		{"wrong optional default", `type S struct<a:i64?=true>;`, false},
+		{"wrong required default", `type S struct<a:bool=1>;`, false},
+		{"undefined default", `type S struct<a:i64?=missing>;`, false},
+		{"duplicate field", `type S struct<a:i64,a:bool>;`, false},
+		{"unknown field type", `type S struct<a:Missing>;`, false},
+		{"unknown array field type", `type S struct<a:array<Missing>>;`, false},
+		{"duplicate declaration", `type S struct<a:i64>; type S struct<b:i64>;`, false},
+		{"mutable optional must be supplied", `type S struct<mut a:i64?=1>; let x:S={};`, false},
+		{"mutable optional supplied", `type S struct<mut a:i64?=1>; let x:S={2}; x.a=3;`, true},
+		{"all optional", `type S struct<a:i64?=1,b:bool?=true>; let x:S={};`, true},
+		{"optional before required named", `type S struct<a:i64?=1,b:bool>; let x:S={b:true};`, true},
+		{"optional before required positional", `type S struct<a:i64?=1,b:bool>; let x:S={true};`, false},
+		{"empty", `type S struct<>; let x:S={};`, true},
+		{"inferred from default", `type S struct<mut a=1>; let x:S={2}; x.a=3;`, true},
+		{"inferred default mismatch", `type S struct<a=1>; let x:S={true};`, false},
+		{"infer initializer", `type S struct<mut a>; let x:S={2}; x.a=3;`, true},
+		{"inferred initializer mismatch", `type S struct<mut a>; let x:S={2}; x.a=false;`, false},
+		{"explicit any", `type S struct<mut a:any=10>; let x:S={true}; x.a=2; x.a="ok";`, true},
+		{"same shape", `type A struct<a:i64>; type B struct<a:i64>; let x:A={1}; let y:B=x;`, true},
+		{"different names", `type A struct<a:i64>; type B struct<b:i64>; let x:A={1}; let y:B=x;`, false},
+		{"different order", `type A struct<a:i64,b:i64>; type B struct<b:i64,a:i64>; let x:A={1,2}; let y:B=x;`, false},
+		{"different mutability", `type A struct<a:i64>; type B struct<mut a:i64>; let x:A={1}; let y:B=x;`, false},
+		{"different optionality", `type A struct<a:i64>; type B struct<a:i64?=1>; let x:A={1}; let y:B=x;`, false},
+		{"different field type", `type A struct<a:i64>; type B struct<a:bool>; let x:A={1}; let y:B=x;`, false},
+		{"nested", `type A struct<mut a:i64>; type B struct<inner:A>; let x:B={inner:{1}}; x.inner.a=2;`, true},
+		{"nested mismatch", `type A struct<a:i64>; type B struct<inner:A>; let x:B={inner:{true}};`, false},
+		{"nested inference", `type A struct<mut a>; type B struct<inner:A>; let x:B={inner:{1}}; x.inner.a=2;`, true},
+		{"nested inference mismatch", `type A struct<mut a>; type B struct<inner:A>; let x:B={inner:{1}}; x.inner.a=true;`, false},
+		{"constructor inference", `type S struct<a:i64>; let x=S({1}); let y:i64=x.a;`, true},
+		{"array of structs", `type S struct<a:i64>; let x:S={1}; let xs:array<S> = [x]; let n:i64=xs[0].a;`, true},
+		{"typed argument", `type S struct<a:i64>; let f=(x:S):i64=>{ x.a; }; f({1});`, true},
+		{"wrong typed argument", `type S struct<a:i64>; let f=(x:S):i64=>{ x.a; }; f({true});`, false},
+		{"typed return", `type S struct<a:i64>; let f=():S=>{ return {1}; }; let x:S=f();`, true},
+		{"dynamic var", `type S struct<mut a:any>; var x=S({1}); x.a=true;`, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := parser.New(lexer.New(&tc.input))
+			program := p.ParseProgram()
+			if len(p.Errors()) != 0 {
+				t.Fatalf("unexpected parser errors: %+v", p.Errors())
+			}
+			err, stopped := New().Compile(program)
+			if stopped || (err == nil) != tc.valid {
+				t.Fatalf("valid=%v, stopped=%v, error=%+v", tc.valid, stopped, err)
+			}
+		})
+	}
+}
+
+func TestStructSymbolType(t *testing.T) {
+	input := `type S struct<a:double,mut b:bool,c:i64?=10>; let x:S={1.25,true};`
+	p := parser.New(lexer.New(&input))
+	program := p.ParseProgram()
+	if len(p.Errors()) != 0 {
+		t.Fatal(p.Errors())
+	}
+	c := New()
+	if err, stopped := c.Compile(program); err != nil || stopped {
+		t.Fatal(err, stopped)
+	}
+	s, ok := c.symbolTable.Resolve("x")
+	if !ok || types.SharkDisplayType(s.ObjType) != "struct<a:double,mut b:bool,c:i64?>" {
+		t.Fatalf("invalid symbol: %+v", s)
+	}
+}
+
+func TestThisTypeChecking(t *testing.T) {
+	cases := []struct {
+		name, input string
+		valid       bool
+	}{
+		{"untyped fields", `type P struct<name,mut age,greet?=()=>{puts(this.name," is ",this.age);}>; let p:P={"Peter",26}; p.greet();`, true},
+		{"typed field", `type S struct<a:i64,get?=():i64=>{this.a;}>; let x:S={1}; let n:i64=x.get();`, true},
+		{"forward field", `type S struct<get?=():i64=>{this.a;},a:i64>; let x:S={a:1}; x.get();`, true},
+		{"forward inferred default", `type S struct<get?=():i64=>{this.a;},a?=1>; let x:S={}; x.get();`, true},
+		{"typed parameter", `type S struct<mut a:i64,set?=(v:i64)=>{this.a=v;}>; let x:S={1}; x.set(2);`, true},
+		{"nested capture", `type S struct<a:i64,get?=()=>{let f=()=>{this.a;}; f();}>; let x:S={1}; x.get();`, true},
+		{"bare this", `type S struct<a:i64,get?=()=>{this;}>; let x:S={1}; x.get();`, true},
+		{"any field", `type S struct<mut a:any,set?=()=>{this.a=true;}>; let x:S={1}; x.set();`, true},
+		{"outside", `this;`, false},
+		{"outside member", `this.a;`, false},
+		{"ordinary function", `let f=()=>{this.a;};`, false},
+		{"scalar default", `type S struct<a:i64,b?=this.a>;`, false},
+		{"outside initializer", `type S struct<a:i64>; let x:S={this.a};`, false},
+		{"outside initializer lambda", `type S struct<a:i64,f?=()=>{1;}>; let x:S={1,()=>{this.a;}};`, false},
+		{"unknown field", `type S struct<a:i64,f?=()=>{this.b;}>;`, false},
+		{"unknown forward field", `type S struct<f?=()=>{this.b;},a:i64>;`, false},
+		{"immutable", `type S struct<a:i64,f?=()=>{this.a=2;}>;`, false},
+		{"immutable inferred", `type S struct<a,f?=()=>{this.a=2;}>;`, false},
+		{"wrong assignment", `type S struct<mut a:i64,f?=()=>{this.a=false;}>;`, false},
+		{"wrong forward assignment", `type S struct<f?=()=>{this.a=false;},mut a:i64>;`, false},
+		{"wrong return", `type S struct<a:bool,f?=():i64=>{this.a;}>;`, false},
+		{"wrong inferred default return", `type S struct<f?=():i64=>{this.a;},a?=true>;`, false},
+		{"new field", `type S struct<a:i64,f?=()=>{this.b=2;}>;`, false},
+		{"rebind receiver", `type S struct<a:i64,f?=()=>{this=1;}>;`, false},
+		{"wrong arity", `type S struct<a:i64,f?=()=>{this.a;}>; let x:S={1}; x.f(1);`, false},
+		{"wrong arg type", `type S struct<mut a:i64,f?=(v:i64)=>{this.a=v;}>; let x:S={1}; x.f(true);`, false},
+		{"reserved parameter", `let f=(a:i64,this:i64)=>{a;};`, false},
+		{"wrong self arity", `type S struct<a:i64,f?=(v:i64)=>{this.f();}>;`, false},
+		{"wrong forward argument", `type S struct<a:i64,f?=()=>{this.g(true);},g?=(v:i64)=>{v;}>;`, false},
+		{"wrong forward method return", `type S struct<a:i64,f?=():i64=>{this.g();},g?=():bool=>{true;}>;`, false},
+		{"context does not leak", `type S struct<a:i64,f?=()=>{this.a;}>; this.a;`, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := parser.New(lexer.New(&tc.input))
+			program := p.ParseProgram()
+			if len(p.Errors()) != 0 {
+				// A reserved parameter can also be rejected by the parser.
+				if tc.name == "reserved parameter" {
+					return
+				}
+				t.Fatalf("unexpected parser errors: %+v", p.Errors())
+			}
+			err, stopped := New().Compile(program)
+			if stopped || (err == nil) != tc.valid {
+				t.Fatalf("valid=%v stopped=%v error=%+v", tc.valid, stopped, err)
+			}
+		})
+	}
+}
+
+func TestStructLayoutConstantDeduplication(t *testing.T) {
+	makeLayout := func() *object.StructLayout {
+		schema := types.TSharkStruct{Fields: []types.TSharkStructField{
+			{Name: "a", TypeName: "i64", Identity: "i64"},
+			{Name: "f", TypeName: "func<()->any>", Identity: "func<()->any>", Optional: true},
+		}}
+		return object.NewStructLayout(schema, []int{0, 1}, map[int]int{1: 0})
+	}
+	cases := []struct {
+		name   string
+		change func(*object.StructLayout)
+		same   bool
+	}{
+		{"identical", func(l *object.StructLayout) {}, true},
+		{"permutation", func(l *object.StructLayout) { l.Order = []int{1, 0} }, false},
+		{"receiver capture", func(l *object.StructLayout) { l.Receivers[1] = 1 }, false},
+		{"explicit method", func(l *object.StructLayout) { l.Receivers = nil }, false},
+		{"field name", func(l *object.StructLayout) { l.Schema.Fields[0].Name = "b" }, false},
+		{"field type", func(l *object.StructLayout) {
+			l.Schema.Fields[0].TypeName = "double"
+			l.Schema.Fields[0].Identity = "double"
+		}, false},
+		{"identity", func(l *object.StructLayout) { l.Schema.Fields[0].Identity = "different" }, false},
+		{"mutability", func(l *object.StructLayout) { l.Schema.Fields[0].Mutable = true }, false},
+		{"optionality", func(l *object.StructLayout) { l.Schema.Fields[0].Optional = true }, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := New()
+			a, b := makeLayout(), makeLayout()
+			tc.change(b)
+			// A user string may have exactly the same printable representation.
+			s := &object.String{Value: a.Inspect()}
+			before := c.addConstant(s)
+			ai := c.addConstant(a)
+			bi := c.addConstant(b)
+			if ai == before || (ai == bi) != tc.same {
+				t.Fatalf("indices: string=%d a=%d b=%d", before, ai, bi)
+			}
+			if after := c.addConstant(s); after != before {
+				t.Fatal("layout interfered with ordinary string deduplication")
+			}
+			c = New()
+			ai = c.addConstant(a)
+			before = c.addConstant(s)
+			if ai == before {
+				t.Fatal("ordinary string aliases layout")
+			}
+		})
+	}
 }
 
 func parse(input string) *ast.Program {

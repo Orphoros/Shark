@@ -27,6 +27,9 @@ func (p *Parser) parseExpression(precedence int) ast.Expression {
 	leftExp := prefix()
 
 	for !p.peekTokenIs(token.SEMICOLON) && (precedence < p.peekPrecedence() || p.isPrecedenceAssign(precedence)) {
+		if leftExp == nil || p.atStructDefaultEnd() {
+			return leftExp
+		}
 		postfix := p.postfixParseFns[p.peekToken.Type]
 		if postfix != nil {
 			ident, ok := leftExp.(*ast.Identifier)

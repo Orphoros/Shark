@@ -145,6 +145,8 @@ func (l *Lexer) NextToken() token.Token {
 			} else {
 				tok = l.newToken(token.RANGE, string(ch)+string(l.ch))
 			}
+		} else {
+			tok = l.newToken(token.DOT, string(l.ch))
 		}
 	case '/':
 		if l.peekChar() == '=' {

@@ -2,6 +2,7 @@ package lsp
 
 import (
 	"shark/compiler"
+	"shark/types"
 
 	"github.com/tliron/glsp"
 	protocol "github.com/tliron/glsp/protocol_3_16"
@@ -26,7 +27,7 @@ func hoverForSource(content string, position protocol.Position) (*protocol.Hover
 	switch sym.Scope {
 	case compiler.BuiltinScope:
 		value = "**Shark Function (_builtin_)**\n```shark\n" + sym.Name + "(...args)"
-		value += " : " + sym.ObjType.SharkTypeString()
+		value += " : " + types.SharkDisplayType(sym.ObjType)
 		value += "\n```"
 	case compiler.GlobalScope:
 		value = "**Shark Identifier (_global expression_)**\n```shark\n"
@@ -38,7 +39,7 @@ func hoverForSource(content string, position protocol.Position) (*protocol.Hover
 		if sym.Mutable {
 			value += "mut "
 		}
-		value += sym.Name + " : " + sym.ObjType.SharkTypeString() + "\n```"
+		value += sym.Name + " : " + types.SharkDisplayType(sym.ObjType) + "\n```"
 	case compiler.LocalScope:
 		value = "**Shark Identifier (_local expression_)**\n```shark\n"
 		if sym.VariadicType {
@@ -51,7 +52,7 @@ func hoverForSource(content string, position protocol.Position) (*protocol.Hover
 			value += "mut "
 		}
 
-		value += sym.Name + " : " + sym.ObjType.SharkTypeString() + "\n```"
+		value += sym.Name + " : " + types.SharkDisplayType(sym.ObjType) + "\n```"
 	}
 
 	if doc := documentationFor(content, sym.Pos); doc != "" {

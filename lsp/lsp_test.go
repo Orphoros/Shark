@@ -14,6 +14,7 @@ func TestHover(t *testing.T) {
 		line, col                   uint32
 	}{
 		{"integer", "let x = 1;\nx;", "let x : i64", "", 1, 0},
+		{"struct", "type S struct<a:double,mut b:bool,c:i64?=10>;\nlet x:S={1.25,true};\nx;", "let x : struct<a:double,mut b:bool,c:i64?>", "", 2, 0},
 		{"double", "let x = 1 + 2.5;\nx;", "let x : double", "", 1, 0},
 		{"string", `let x = "a"; x;`, "let x : string", "", 0, 4},
 		{"mutable", "let mut x = true;\nx;", "let mut x : bool", "", 1, 0},
@@ -127,5 +128,44 @@ func TestDocumentDiagnostics(t *testing.T) {
 	}
 	if len(published) != 3 || len(published[0].Diagnostics) == 0 || len(published[1].Diagnostics) != 0 || len(published[2].Diagnostics) != 0 {
 		t.Fatalf("unexpected notifications: %+v", published)
+	}
+}
+
+func TestStructDiagnostics(t *testing.T) {
+	cases := []struct {
+		name, input string
+		valid       bool
+	}{
+		{"valid", `type S struct<mut a:i64>; let x:S={1}; x.a=2;`, true},
+		{"wrong field type", `type S struct<a:i64>; let x:S={true};`, false},
+		{"unknown field", `type S struct<a:i64>; let x:S={1}; x.b;`, false},
+		{"immutable field", `type S struct<a:i64>; let x:S={1}; x.a=2;`, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := sourceDiagnostics(tc.input); (len(got) == 0) != tc.valid {
+				t.Fatalf("valid=%v diagnostics=%+v", tc.valid, got)
+			}
+		})
+	}
+}
+
+func TestThisDiagnostics(t *testing.T) {
+	cases := []struct {
+		name, input string
+		valid       bool
+	}{
+		{"valid", `type S struct<mut a:i64,f?=()=>{this.a=2;}>; let x:S={1}; x.f();`, true},
+		{"outside", `this.a;`, false},
+		{"unknown member", `type S struct<a:i64,f?=()=>{this.b;}>;`, false},
+		{"immutable", `type S struct<a:i64,f?=()=>{this.a=2;}>;`, false},
+		{"wrong type", `type S struct<mut a:i64,f?=()=>{this.a=true;}>;`, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := sourceDiagnostics(tc.input); (len(got) == 0) != tc.valid {
+				t.Fatalf("valid=%v diagnostics=%+v", tc.valid, got)
+			}
+		})
 	}
 }

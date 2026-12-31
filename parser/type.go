@@ -42,7 +42,7 @@ func (p *Parser) parseType() types.ISharkType {
 			return nil
 		}
 		p.nextToken()
-		if sharkType = typeMap[p.curToken.Type]; sharkType == nil {
+		if sharkType = typeMap[p.curToken.Type]; sharkType == nil && p.curToken.Type != token.IDENT {
 			p.errors = append(p.errors, newSharkError(exception.SharkErrorTypeNotFound, p.curToken.Literal,
 				"Did you mean 'i64', 'bool', 'string' or 'any'?",
 				exception.NewSharkErrorCause("this is not a valid type", p.curToken.Pos),
@@ -80,7 +80,7 @@ func (p *Parser) parseType() types.ISharkType {
 			return nil
 		}
 		p.nextToken()
-		if sharkType = typeMap[p.curToken.Type]; sharkType == nil {
+		if sharkType = typeMap[p.curToken.Type]; sharkType == nil && p.curToken.Type != token.IDENT {
 			p.errors = append(p.errors, newSharkError(exception.SharkErrorTypeNotFound, p.curToken.Literal,
 				"Did you mean 'i64', 'bool', 'string' or 'any'?",
 				exception.NewSharkErrorCause("this is not a valid type", p.curToken.Pos),
@@ -109,7 +109,7 @@ func (p *Parser) parseType() types.ISharkType {
 			return nil
 		}
 		p.nextToken()
-		if sharkType = typeMap[p.curToken.Type]; sharkType == nil {
+		if sharkType = typeMap[p.curToken.Type]; sharkType == nil && p.curToken.Type != token.IDENT {
 			p.errors = append(p.errors, newSharkError(exception.SharkErrorTypeNotFound, p.curToken.Literal,
 				"Did you mean 'i64', 'bool', 'string' or 'any'?",
 				exception.NewSharkErrorCause("this is not a valid type", p.curToken.Pos),

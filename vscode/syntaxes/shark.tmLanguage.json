@@ -8,7 +8,9 @@
     { "include": "#comments" },
     { "include": "#strings" },
     { "include": "#numbers" },
+    { "include": "#structDeclarations" },
     { "include": "#typeDeclarations" },
+    { "include": "#structMembers" },
     { "include": "#functions" },
     { "include": "#keywords" },
     { "include": "#variables" },
@@ -78,13 +80,14 @@
     },
     "keywords": {
       "patterns": [
+        { "name": "variable.language.this.shark", "match": "\\bthis\\b" },
         {
           "name": "keyword.control.shark",
           "match": "\\b(if|else|while|return)\\b"
         },
         {
           "name": "storage.type.shark",
-          "match": "\\b(let|var|type)\\b"
+          "match": "\\b(let|var|type|struct)\\b"
         },
         {
           "name": "storage.modifier.shark",
@@ -257,6 +260,8 @@
     },
     "statements": {
       "patterns": [
+        { "include": "#structDeclarations" },
+        { "include": "#structMembers" },
         { "include": "#typeAnnotation" },
         { "include": "#comments" },
         { "include": "#strings" },
@@ -274,9 +279,44 @@
       "beginCaptures": {
         "0": { "name": "punctuation.separator.type.shark" }
       },
-      "end": "(?=\\s*(,|\\)|\\}|;|=))",
+      "end": "(?=\\s*(,|\\)|\\}|;|=|>))",
       "patterns": [
         { "include": "#typeExpression" }
+      ]
+    },
+    "structDeclarations": {
+      "patterns": [
+        {
+          "name": "meta.struct.declaration.shark",
+          "begin": "\\b(type)\\s+([a-zA-Z_][a-zA-Z0-9_]*)\\s+(struct)\\s*(<)",
+          "beginCaptures": {
+            "1": { "name": "storage.type.shark" },
+            "2": { "name": "entity.name.type.shark" },
+            "3": { "name": "storage.type.shark" },
+            "4": { "name": "punctuation.definition.generic.begin.shark" }
+          },
+          "end": ">(?=\\s*;)",
+          "endCaptures": { "0": { "name": "punctuation.definition.generic.end.shark" } },
+          "patterns": [
+            { "include": "#comments" },
+            { "include": "#strings" },
+            { "include": "#numbers" },
+            { "include": "#keywords" },
+            { "include": "#structMembers" },
+            { "match": "\\b[a-zA-Z_][a-zA-Z0-9_]*(?=\\s*[:?=,>])", "name": "variable.other.property.shark" },
+            { "include": "#typeAnnotation" },
+            { "include": "#operators" },
+            { "include": "#punctuation" }
+          ]
+        }
+      ]
+    },
+    "structMembers": {
+      "patterns": [
+        {
+          "match": "(?<!\\.)\\.(?!\\.)\\s*([a-zA-Z_][a-zA-Z0-9_]*)",
+          "captures": { "1": { "name": "variable.other.property.shark" } }
+        }
       ]
     },
     "typeDeclarations": {

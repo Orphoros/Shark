@@ -538,6 +538,48 @@ func TestDoubleType(t *testing.T) {
 	}
 }
 
+func TestStructIdentity(t *testing.T) {
+	field := func(name string, typ ISharkType, mut, opt bool) TSharkStructField {
+		f := TSharkStructField{Name: name, Mutable: mut, Optional: opt}
+		f.SetType(typ)
+		return f
+	}
+	a := field("a", TSharkDouble{}, false, false)
+	b := field("b", TSharkBool{}, true, false)
+	c := field("c", TSharkI64{}, false, true)
+	want := TSharkStruct{Alias: "S", Fields: []TSharkStructField{a, b, c}}
+	if got := want.SharkTypeString(); got != "struct<a:double,b:bool,c:i64?>" {
+		t.Fatal(got)
+	}
+	if got := SharkDisplayType(want); got != "struct<a:double,mut b:bool,c:i64?>" {
+		t.Fatal(got)
+	}
+	cases := []struct {
+		name  string
+		other ISharkType
+		equal bool
+	}{
+		{"same shape different alias", TSharkStruct{Alias: "T", Fields: []TSharkStructField{a, b, c}}, true},
+		{"different name", TSharkStruct{Fields: []TSharkStructField{field("x", TSharkDouble{}, false, false), b, c}}, false},
+		{"different order", TSharkStruct{Fields: []TSharkStructField{b, a, c}}, false},
+		{"different mut", TSharkStruct{Fields: []TSharkStructField{a, field("b", TSharkBool{}, false, false), c}}, false},
+		{"different optional", TSharkStruct{Fields: []TSharkStructField{a, b, field("c", TSharkI64{}, false, false)}}, false},
+		{"different length", TSharkStruct{Fields: []TSharkStructField{a, b}}, false},
+		{"different field type", TSharkStruct{Fields: []TSharkStructField{a, b, field("c", TSharkBool{}, false, true)}}, false},
+		{"nonstruct", TSharkI64{}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if want.Is(tc.other) != tc.equal {
+				t.Fatal(tc.other)
+			}
+		})
+	}
+	if want.FieldIndex("b") != 1 || want.FieldIndex("z") != -1 {
+		t.Fatal("wrong field index")
+	}
+}
+
 func validateTypeMatching(t *testing.T, givenType ISharkType, otherType ISharkType, expected bool) {
 	t.Helper()
 

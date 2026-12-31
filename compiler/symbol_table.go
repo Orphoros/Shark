@@ -28,11 +28,13 @@ type Symbol struct {
 }
 
 type SymbolTable struct {
-	Outer          *SymbolTable
-	Inner          *SymbolTable
-	store          map[string]Symbol
-	FreeSymbols    []Symbol
-	numDefinitions int
+	Outer              *SymbolTable
+	Inner              *SymbolTable
+	store              map[string]Symbol
+	FreeSymbols        []Symbol
+	numDefinitions     int
+	structs            map[string]structDefinition
+	structDefaultScope bool
 }
 
 func NewSymbolTable() *SymbolTable {

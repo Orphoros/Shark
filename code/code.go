@@ -57,6 +57,9 @@ const (
 	OpTupleDeconstruct
 	OpLessThan
 	OpLessThanEqual
+	OpStruct
+	OpGetField
+	OpSetField
 )
 
 type Definition struct {
@@ -111,6 +114,9 @@ var definitions = map[Opcode]*Definition{
 	OpIndexAssign:      {"OpIndexAssign", []int{}},
 	OpLessThan:         {"OpLessThan", []int{}},
 	OpLessThanEqual:    {"OpLessThanEqual", []int{}},
+	OpStruct:           {"OpStruct", []int{2, 2}},
+	OpGetField:         {"OpGetField", []int{2}},
+	OpSetField:         {"OpSetField", []int{2}},
 }
 
 func Lookup(op byte) (*Definition, error) {

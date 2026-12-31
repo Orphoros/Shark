@@ -2,6 +2,7 @@ package compiler
 
 import (
 	"fmt"
+	"reflect"
 	"shark/ast"
 	"shark/bytecode"
 	"shark/code"
@@ -141,6 +142,14 @@ func (c *Compiler) Compile(node ast.Node) (*exception.SharkError, bool) {
 			}
 		}
 	case *ast.InfixExpression:
+		if member, ok := node.Left.(*ast.MemberExpression); ok {
+			switch node.Operator {
+			case "=":
+				return c.compileStructMember(member, node.Right)
+			case "+=", "-=", "*=", "/=":
+				return structError(node.Token.Pos, "Use '=' for struct member assignment"), false
+			}
+		}
 		var resultType types.ISharkType
 		if node.Operator == "&&" || node.Operator == "||" {
 			if err, stopped := c.Compile(node.Left); err != nil || stopped {
@@ -293,7 +302,7 @@ func (c *Compiler) Compile(node ast.Node) (*exception.SharkError, bool) {
 				}
 				c.emit(result, op)
 			} else {
-				if err, stopped := c.Compile(node.Right); err != nil || stopped {
+				if err, stopped := c.compileStructContext(node.Right, c.resolveType(symbolLeft.ObjType)); err != nil || stopped {
 					return err, stopped
 				}
 			}
@@ -464,7 +473,7 @@ func (c *Compiler) Compile(node ast.Node) (*exception.SharkError, bool) {
 			c.lastCompiledType = alternativeType
 		case alternativeReturns:
 			c.lastCompiledType = consequenceType
-		case typeName(consequenceType) == typeName(alternativeType):
+		case types.SharkDisplayType(consequenceType) == types.SharkDisplayType(alternativeType):
 			c.lastCompiledType = consequenceType
 		default:
 			c.lastCompiledType = types.TSharkAny{}
@@ -492,6 +501,14 @@ func (c *Compiler) Compile(node ast.Node) (*exception.SharkError, bool) {
 				return err, stopped
 			}
 		}
+	case *ast.ThisExpression:
+		return c.compileThis(node, false)
+	case *ast.StructDefinition:
+		return c.compileStructDefinition(node)
+	case *ast.MemberExpression:
+		return c.compileStructMember(node, nil)
+	case *ast.StructLiteral:
+		return structError(node.TokenPos(), "Positional struct literal requires a declared struct type"), false
 	case *ast.LetStatement:
 		symbol, ok := c.symbolTable.Resolve(node.Name.Value)
 		if ok {
@@ -501,7 +518,7 @@ func (c *Compiler) Compile(node ast.Node) (*exception.SharkError, bool) {
 			), false
 		}
 
-		if err, stopped := c.Compile(node.Value); err != nil || stopped {
+		if err, stopped := c.compileStructContext(node.Value, c.resolveType(node.Name.DefinedType)); err != nil || stopped {
 			return err, stopped
 		}
 		statementType := c.lastCompiledType
@@ -520,7 +537,12 @@ func (c *Compiler) Compile(node ast.Node) (*exception.SharkError, bool) {
 		if resolvedType != nil {
 			// Keep the actual signature when the annotation is the generic func type.
 			if f, ok := resolvedType.(types.TSharkFuncType); !ok || f.ArgsList != nil || f.ReturnT != nil {
-				statementType = resolvedType
+				// Preserve concrete field inference from a struct initializer.
+				if _, isStruct := resolvedType.(types.TSharkStruct); !isStruct {
+					statementType = resolvedType
+				} else if _, concrete := statementType.(types.TSharkStruct); !concrete {
+					statementType = resolvedType
+				}
 			}
 		}
 		symbol = c.symbolTable.Define(node.Name.Value, node.Name.Mutable, node.Name.IsVariadic, statementType, &node.Name.Token.Pos)
@@ -606,7 +628,7 @@ func (c *Compiler) Compile(node ast.Node) (*exception.SharkError, bool) {
 			}
 			if elementType == nil {
 				elementType = c.lastCompiledType
-			} else if typeName(elementType) != typeName(c.lastCompiledType) {
+			} else if types.SharkDisplayType(elementType) != types.SharkDisplayType(c.lastCompiledType) {
 				elementType = types.TSharkAny{}
 			}
 
@@ -647,7 +669,7 @@ func (c *Compiler) Compile(node ast.Node) (*exception.SharkError, bool) {
 			}
 			if valueType == nil {
 				valueType = c.lastCompiledType
-			} else if typeName(valueType) != typeName(c.lastCompiledType) {
+			} else if types.SharkDisplayType(valueType) != types.SharkDisplayType(c.lastCompiledType) {
 				valueType = types.TSharkAny{}
 			}
 		}
@@ -716,6 +738,9 @@ func (c *Compiler) Compile(node ast.Node) (*exception.SharkError, bool) {
 		var paramTypes []types.ISharkType
 		seenParameters := make(map[string]bool)
 		for _, param := range node.Parameters {
+			if param.Token.Type == token.THIS {
+				return structError(param.Token.Pos, "'this' is a reserved keyword, not a parameter name"), false
+			}
 			if seenParameters[param.Value] {
 				return newSharkError(exception.SharkErrorDuplicateIdentifier, param.Value,
 					"Give each parameter a unique name",
@@ -726,7 +751,7 @@ func (c *Compiler) Compile(node ast.Node) (*exception.SharkError, bool) {
 			if param.DefaultValue != nil {
 				isOptionalsActive = true
 				numDefaults++
-				if err, stopped := c.Compile(*param.DefaultValue); err != nil || stopped {
+				if err, stopped := c.compileStructContext(*param.DefaultValue, c.resolveType(param.DefinedType)); err != nil || stopped {
 					return err, stopped
 				}
 				paramType := param.DefinedType
@@ -736,6 +761,7 @@ func (c *Compiler) Compile(node ast.Node) (*exception.SharkError, bool) {
 				if _, ok := paramType.(types.TSharkOptional); !ok {
 					paramType = types.TSharkOptional{Type: paramType}
 				}
+				paramType = c.resolveStructReferences(paramType)
 				resolvedParamType := c.resolveType(paramType)
 				if resolvedParamType != nil && !c.expressionCompatible(resolvedParamType, c.lastCompiledType, *param.DefaultValue) {
 					return newSharkError(exception.SharkErrorTypeMismatch, c.lastCompiledType.SharkTypeString(),
@@ -751,6 +777,7 @@ func (c *Compiler) Compile(node ast.Node) (*exception.SharkError, bool) {
 				if paramType == nil {
 					paramType = types.TSharkAny{}
 				}
+				paramType = c.resolveStructReferences(paramType)
 				if paramType.Is(types.TSharkOptional{}) {
 					return newSharkError(exception.SharkErrorTypeSyntax, param.Value,
 						"Optional parameter without default value",
@@ -774,7 +801,7 @@ func (c *Compiler) Compile(node ast.Node) (*exception.SharkError, bool) {
 			returnType = types.TSharkAny{}
 		}
 		c.scopes[c.scopeIndex].returnExpected = c.resolveType(returnType)
-		funcType := types.TSharkFuncType{ArgsList: paramTypes, ReturnT: returnType}
+		funcType := types.TSharkFuncType{ArgsList: paramTypes, ReturnT: c.resolveStructReferences(returnType)}
 		c.symbolTable.DefineFunctionName(node.Name, funcType, &node.Token.Pos)
 
 		if err, stopped := c.Compile(node.Body); err != nil || stopped {
@@ -816,7 +843,7 @@ func (c *Compiler) Compile(node ast.Node) (*exception.SharkError, bool) {
 				exception.NewSharkErrorCause("Unexpected return statement in main scope", node.Token.Pos),
 			), false
 		}
-		if err, stopped := c.Compile(node.ReturnValue); err != nil || stopped {
+		if err, stopped := c.compileStructContext(node.ReturnValue, c.scopes[c.scopeIndex].returnExpected); err != nil || stopped {
 			return err, stopped
 		}
 
@@ -825,9 +852,24 @@ func (c *Compiler) Compile(node ast.Node) (*exception.SharkError, bool) {
 		}
 		c.emit(c.lastCompiledType, code.OpReturnValue)
 	case *ast.TypeDefinition:
+		if _, exists := c.lookupStruct(node.Name); exists {
+			return structError(node.Token.Pos, "Type already defined: "+node.Name), false
+		}
 		c.registerCustomType(node.Name, node.BaseType)
 	case *ast.CallExpression:
 		if ident, ok := node.Function.(*ast.Identifier); ok {
+			if def, ok := c.lookupStruct(ident.Value); ok {
+				if len(node.Arguments) != 1 {
+					return structError(node.Token.Pos, "Struct constructor expects one brace literal or struct value"), false
+				}
+				if err, stopped := c.compileStructContext(node.Arguments[0], def.Schema); err != nil || stopped {
+					return err, stopped
+				}
+				if !compatibleReturnType(def.Schema, c.lastCompiledType) {
+					return structError(node.Token.Pos, "Incompatible struct constructor value"), false
+				}
+				return nil, false
+			}
 			if customType, ok := c.lookupCustomType(ident.Value); ok {
 				// This is a type cast to a custom type
 				if len(node.Arguments) != 1 {
@@ -906,13 +948,13 @@ func (c *Compiler) Compile(node ast.Node) (*exception.SharkError, bool) {
 		}
 
 		for i, arg := range node.Arguments {
-			if err, stopped := c.Compile(arg); err != nil || stopped {
-				return err, stopped
-			}
 			if len(funcType.(types.TSharkFuncType).ArgsList) == 1 && funcType.(types.TSharkFuncType).ArgsList[0].Is(types.TSharkSpread{}) {
 				i = 0
 			}
 			argType := funcType.(types.TSharkFuncType).ArgsList[i]
+			if err, stopped := c.compileStructContext(arg, c.resolveType(argType)); err != nil || stopped {
+				return err, stopped
+			}
 			if !c.expressionCompatible(c.resolveType(argType), c.lastCompiledType, arg) {
 				return newSharkError(exception.SharkErrorTypeMismatch, c.lastCompiledType.SharkTypeString(),
 					"Check the type of the argument",
@@ -976,9 +1018,18 @@ func (c *Compiler) GetSymbolTable() *SymbolTable {
 
 func (c *Compiler) addConstant(obj object.Object) int {
 	// TODO: Add detection for duplicate constants for functions and closures
-	if !obj.Type().Is(types.TSharkFuncType{}) && !obj.Type().Is(types.TSharkClosure{}) {
+	if layout, ok := obj.(*object.StructLayout); ok {
+		for i, constant := range c.constants {
+			if existing, ok := constant.(*object.StructLayout); ok && reflect.DeepEqual(existing, layout) {
+				return i
+			}
+		}
+	} else if !obj.Type().Is(types.TSharkFuncType{}) && !obj.Type().Is(types.TSharkClosure{}) {
 		for i, constant := range c.constants {
 
+			if _, layout := constant.(*object.StructLayout); layout {
+				continue
+			}
 			if constant.Type().Is(obj.Type()) && constant.Inspect() == obj.Inspect() {
 				return i
 			}
@@ -1073,6 +1124,7 @@ func (c *Compiler) lookupCustomType(name string) (types.TSharkCustom, bool) {
 }
 
 func (c *Compiler) resolveType(sharkType types.ISharkType) types.ISharkType {
+	sharkType = c.resolveStructReferences(sharkType)
 	if customType, ok := sharkType.(types.TSharkCustom); ok {
 		if resolvedType, ok := c.lookupCustomType(customType.Name); ok {
 			return resolvedType

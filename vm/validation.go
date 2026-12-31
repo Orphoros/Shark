@@ -48,6 +48,26 @@ func (vm *VM) validateInstruction(ins code.Instructions, ip int) *exception.Shar
 	need := 0
 	op := code.Opcode(ins[ip])
 	switch op {
+	case code.OpStruct:
+		need = operand
+		index := int(code.ReadUint16(ins[ip+3:]))
+		if index >= len(vm.constants) {
+			return bad("struct layout constant out of bounds")
+		}
+		if layout, ok := vm.constants[index].(*object.StructLayout); !ok || layout == nil {
+			return bad("invalid struct layout constant")
+		}
+	case code.OpGetField, code.OpSetField:
+		need = 1
+		if op == code.OpSetField {
+			need = 2
+		}
+		if operand >= len(vm.constants) {
+			return bad("field name constant out of bounds")
+		}
+		if name, ok := vm.constants[operand].(*object.String); !ok || name == nil {
+			return bad("invalid field name constant")
+		}
 	case code.OpConstant, code.OpClosure:
 		if operand >= len(vm.constants) || vm.constants[operand] == nil {
 			return bad("constant index out of bounds or uninitialized")

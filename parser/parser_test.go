@@ -1739,3 +1739,106 @@ func TestDoubleLiterals(t *testing.T) {
 		}
 	})
 }
+
+func TestStructSyntax(t *testing.T) {
+	cases := []struct {
+		name, input string
+		valid       bool
+	}{
+		{"typed", `type S struct<a:double=4.32,mut b:bool,c:i64?=10,>;`, true},
+		{"untyped", `type S struct<a=4.32,mut b,c:any=10,d:any>;`, true},
+		{"untyped optional", `type S struct<a?=10>;`, true},
+		{"empty", `type S struct<>;`, true},
+		{"named", `let x:S={b:true,a:2.5};`, true},
+		{"positional", `let x:S={2.5,true,};`, true},
+		{"one positional", `let x:S={1};`, true},
+		{"members", `x.a.b = y.c + 1;`, true},
+		{"comparison in default", `type S struct<a:bool?=2 > 1>;`, true},
+		{"legacy hash", `let x={"foo":1};`, true},
+		{"legacy range", `let x=1..4;`, true},
+		{"missing angle", `type S struct a:i64>;`, false},
+		{"missing comma", `type S struct<a:i64 b:bool>;`, false},
+		{"missing name", `type S struct<mut :i64>;`, false},
+		{"missing type", `type S struct<a:>;`, false},
+		{"missing default expression", `type S struct<a:i64?=>;`, false},
+		{"missing close", `type S struct<a:i64;`, false},
+		{"missing member", `x.;`, false},
+		{"mixed positional first", `let x:S={1,b:2};`, false},
+		{"mixed named first", `let x:S={a:1,2};`, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := New(lexer.New(&tc.input))
+			p.ParseProgram()
+			if (len(p.Errors()) == 0) != tc.valid {
+				t.Fatalf("valid=%v, errors=%+v", tc.valid, p.Errors())
+			}
+		})
+	}
+}
+
+func TestStructAST(t *testing.T) {
+	input := `type S struct<a:double=4.32,mut b:bool,c:i64?=10,>; let x:S={1.25,true}; x.b;`
+	p := New(lexer.New(&input))
+	program := p.ParseProgram()
+	if len(p.Errors()) != 0 {
+		t.Fatal(p.Errors())
+	}
+	def, ok := program.Statements[0].(*ast.StructDefinition)
+	if !ok || def.Name != "S" || len(def.Fields) != 3 {
+		t.Fatalf("invalid declaration: %#v", program.Statements[0])
+	}
+	if def.Fields[0].Optional || def.Fields[0].Default == nil || !def.Fields[1].Mutable || !def.Fields[2].Optional {
+		t.Fatal(def.Fields)
+	}
+	lit, ok := program.Statements[1].(*ast.LetStatement).Value.(*ast.StructLiteral)
+	if !ok || len(lit.Values) != 2 {
+		t.Fatal("positional literal lost")
+	}
+	member, ok := program.Statements[2].(*ast.ExpressionStatement).Expression.(*ast.MemberExpression)
+	if !ok || member.Field.Literal != "b" {
+		t.Fatal("member access lost")
+	}
+}
+
+func TestThisSyntax(t *testing.T) {
+	cases := []struct {
+		name, input string
+		valid       bool
+	}{
+		{"method", `type S struct<a:i64,get?=()=>{this.a;}>;`, true},
+		{"assignment", `type S struct<mut a:i64,set?=(v:i64)=>{this.a=v;}>;`, true},
+		{"nested function", `type S struct<a:i64,get?=()=>{let f=()=>{this.a;}; f();}>;`, true},
+		{"keyword is not a field name", `type S struct<this:i64>;`, false},
+		{"keyword is not a variable name", `let this=1;`, false},
+		{"keyword is not a member name", `x.this;`, false},
+		{"missing member", `this.;`, false},
+		// The compiler, not the parser, validates lexical context.
+		{"outside", `this.a;`, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := New(lexer.New(&tc.input))
+			p.ParseProgram()
+			if (len(p.Errors()) == 0) != tc.valid {
+				t.Fatalf("valid=%v errors=%+v", tc.valid, p.Errors())
+			}
+		})
+	}
+}
+
+func TestThisAST(t *testing.T) {
+	input := `this.a;`
+	p := New(lexer.New(&input))
+	program := p.ParseProgram()
+	if len(p.Errors()) != 0 {
+		t.Fatal(p.Errors())
+	}
+	member, ok := program.Statements[0].(*ast.ExpressionStatement).Expression.(*ast.MemberExpression)
+	if !ok {
+		t.Fatal("expected member expression")
+	}
+	if _, ok := member.Left.(*ast.ThisExpression); !ok {
+		t.Fatal("expected this expression")
+	}
+}

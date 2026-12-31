@@ -3,6 +3,7 @@ package vm
 import (
 	"fmt"
 	"math"
+	"reflect"
 	"shark/ast"
 	"shark/bytecode"
 	"shark/code"
@@ -12,6 +13,8 @@ import (
 	"shark/lexer"
 	"shark/object"
 	"shark/parser"
+	"shark/serializer"
+	"shark/types"
 	"testing"
 )
 
@@ -2145,6 +2148,327 @@ func TestDoubleRuntimeErrors(t *testing.T) {
 			err := NewDefault(c.Bytecode()).Run()
 			if err == nil || err.ErrCode != tt.code {
 				t.Fatalf("expected runtime error %v, got %+v", tt.code, err)
+			}
+		})
+	}
+}
+
+func TestStructExecution(t *testing.T) {
+	const base = `type S struct<a:double=4.32,mut b:bool,c:i64?=10,>; `
+	cases := []struct {
+		name, input, want string
+		runtimeError      bool
+	}{
+		{"named", base + `let x:S={b:true,a:23.56}; x.b;`, "true", false},
+		{"default", base + `let x:S={1.25,true}; x.c;`, "10", false},
+		{"explicit optional", base + `let x:S={1.25,true,42}; x.c;`, "42", false},
+		{"mutation", base + `let x:S={1.25,true}; x.b=false; x.b;`, "false", false},
+		{"typeof", base + `let x:S={1.25,true}; typeof(x);`, "struct<a:double,b:bool,c:i64?>", false},
+		{"no mut in typeof", `type S struct<mut a:i64>; let x:S={1}; typeof(x);`, "struct<a:i64>", false},
+		{"empty", `type S struct<>; let x:S={}; typeof(x);`, "struct<>", false},
+		{"named optional before required", `type S struct<a:i64?=7,b:bool>; let x:S={b:true}; x.a;`, "7", false},
+		{"nested", `type A struct<mut a:i64>; type B struct<inner:A>; let x:B={inner:{1}}; x.inner.a=9; x.inner.a;`, "9", false},
+		{"nested inferred", `type A struct<mut a>; type B struct<inner:A>; let x:B={inner:{1}}; x.inner.a=2; typeof(x);`, "struct<inner:struct<a:i64>>", false},
+		{"independent instances", `type S struct<mut a:i64>; let x:S={1}; let y:S={2}; x.a=4; y.a;`, "2", false},
+		{"fresh default", `type A struct<mut a:i64>; type B struct<inner:A?={1}>; let x:B={}; let y:B={}; x.inner.a=4; y.inner.a;`, "1", false},
+		{"default arithmetic", `type S struct<a:i64?=2+3>; let x:S={}; x.a;`, "5", false},
+		{"default lexical value", `let k=5; type S struct<a:i64?=k+1>; let x:S={}; x.a;`, "6", false},
+		{"default comparison", `type S struct<a:bool?=2>1>; let x:S={}; x.a;`, "true", false},
+		{"dynamic any", `type S struct<mut a:any>; let x:S={1}; x.a=true; x.a;`, "true", false},
+		{"infer", `type S struct<mut a>; let x:S={1}; typeof(x);`, "struct<a:i64>", false},
+		{"dynamic immutable", `type S struct<a:i64>; var x=S({1}); x.a=2;`, "", true},
+		{"dynamic unknown field", `type S struct<a:i64>; var x=S({1}); x.b=2;`, "", true},
+		{"dynamic wrong primitive", `type S struct<mut a:i64>; var x=S({1}); x.a=true;`, "", true},
+		{"dynamic nonstruct", `var x=1; x.a;`, "", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := parser.New(lexer.New(&tc.input))
+			program := p.ParseProgram()
+			if len(p.Errors()) != 0 {
+				t.Fatalf("parse: %+v", p.Errors())
+			}
+			c := compiler.New()
+			if err, stopped := c.Compile(program); err != nil || stopped {
+				t.Fatalf("compile: %+v stopped=%v", err, stopped)
+			}
+			machine := NewDefault(c.Bytecode())
+			err := machine.Run()
+			if (err != nil) != tc.runtimeError {
+				t.Fatalf("runtime error=%+v expected error=%v", err, tc.runtimeError)
+			}
+			if tc.runtimeError {
+				return
+			}
+			got := machine.LastPoppedStackElem()
+			if got == nil || got.Inspect() != tc.want {
+				t.Fatalf("got=%v want=%q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestStructBytecodeRoundTrip(t *testing.T) {
+	serializer.RegisterTypes()
+	input := `type S struct<mut a:i64,b:i64?=7>; let x:S={1}; x.a=3; x.a+x.b;`
+	p := parser.New(lexer.New(&input))
+	program := p.ParseProgram()
+	if len(p.Errors()) != 0 {
+		t.Fatal(p.Errors())
+	}
+	c := compiler.New()
+	if err, stopped := c.Compile(program); err != nil || stopped {
+		t.Fatal(err, stopped)
+	}
+	data, err := c.Bytecode().GobEncode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restored bytecode.Bytecode
+	if err := restored.GobDecode(data); err != nil {
+		t.Fatal(err)
+	}
+	m := NewDefault(&restored)
+	if err := m.Run(); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.LastPoppedStackElem(); got == nil || got.Inspect() != "10" {
+		t.Fatal(got)
+	}
+}
+
+func TestStructMalformedBytecode(t *testing.T) {
+	cases := []struct {
+		name      string
+		ins       code.Instructions
+		constants []object.Object
+	}{
+		{"truncated layout operand", code.Instructions{byte(code.OpStruct), 0, 1}, nil},
+		{"missing layout", code.Make(code.OpStruct, 0, 0), nil},
+		{"wrong constant kind", code.Make(code.OpStruct, 0, 0), []object.Object{&object.Int64{Value: 1}}},
+		{"malformed layout", code.Make(code.OpStruct, 0, 0), []object.Object{&object.String{Value: "not a layout"}}},
+		{"mismatched layout", code.Make(code.OpStruct, 0, 0), []object.Object{object.NewStructLayout(types.TSharkStruct{}, []int{1}, nil)}},
+		{"get field underflow", code.Make(code.OpGetField, 0), []object.Object{&object.String{Value: "a"}}},
+		{"set field underflow", code.Make(code.OpSetField, 0), []object.Object{&object.String{Value: "a"}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := NewDefault(&bytecode.Bytecode{Instructions: tc.ins, Constants: tc.constants})
+			if err := m.Run(); err == nil {
+				t.Fatal("invalid instruction accepted")
+			}
+		})
+	}
+}
+
+func TestThisExecution(t *testing.T) {
+	cases := []struct {
+		name, input, want string
+		runtimeError      bool
+	}{
+		{"read", `type P struct<name,mut age,get?=()=>{this.name;}>; let p:P={"Peter",26}; p.get();`, "Peter", false},
+		{"late read", `type S struct<mut a:i64,get?=()=>{this.a;}>; let x:S={1}; x.get(); x.a=5; x.get();`, "5", false},
+		{"repeated mutation", `type S struct<mut a:i64,inc?=()=>{this.a=this.a+1;}>; let x:S={1}; x.inc(); x.inc(); x.a;`, "3", false},
+		{"write", `type S struct<mut a:i64,set?=(v:i64)=>{this.a=v;}>; let x:S={1}; x.set(8); x.a;`, "8", false},
+		{"two instances", `type S struct<mut a:i64,get?=()=>{this.a;}>; let x:S={1}; let y:S={2}; x.a=9; x.get()*10+y.get();`, "92", false},
+		{"extracted method", `type S struct<mut a:i64,get?=()=>{this.a;}>; let x:S={1}; let f=x.get; x.a=4; f();`, "4", false},
+		{"multiple methods", `type S struct<mut a:i64,get?=()=>{this.a;},set?=(v:i64)=>{this.a=v;}>; let x:S={1}; x.set(7); x.get();`, "7", false},
+		{"method calls method", `type S struct<a:i64,first?=()=>{this.second();},second?=()=>{this.a;}>; let x:S={9}; x.first();`, "9", false},
+		{"self method recursion", `type S struct<a:i64,f?=(n:i64):i64=>{if(n==0){return this.a;} return this.f(n-1);}>; let x:S={9}; x.f(3);`, "9", false},
+		{"nested closure", `type S struct<a:i64,get?=()=>{let f=()=>{this.a;}; f();}>; let x:S={3}; x.get();`, "3", false},
+		{"escaped nested closure", `type S struct<a:i64,get?=()=>{()=>{this.a;};}>; let x:S={3}; let f=x.get(); f();`, "3", false},
+		{"forward named", `type S struct<get?=()=>{this.a;},a:i64>; let x:S={a:3}; x.get();`, "3", false},
+		{"default field", `type S struct<get?=()=>{this.a;},a?=3>; let x:S={}; x.get();`, "3", false},
+		{"bare receiver", `type S struct<a:i64,get?=()=>{this;}>; let x:S={4}; x.get().a;`, "4", false},
+		{"explicit override", `type S struct<a:i64,get?=()=>{this.a;}>; let x:S={1,()=>{9;}}; x.get();`, "9", false},
+		{"explicit bound method retains its receiver", `type S struct<a:i64,get?=()=>{this.a;}>; let x:S={1}; let y:S={2,x.get}; y.get();`, "1", false},
+		{"no receiver", `type S struct<a:i64,get?=()=>{9;}>; let x:S={1}; x.get();`, "9", false},
+		{"local capture", `let f=(offset:i64)=>{type S struct<a:i64,get?=()=>{offset+this.a;}>; let x:S={2}; x.get();}; f(5);`, "7", false},
+		{"capture order", `let f=(offset:i64)=>{type S struct<a:i64,get?=()=>{this.a+offset;}>; let x:S={2}; x.get();}; f(5);`, "7", false},
+		{"inferred runtime guard", `type S struct<mut a,set?=()=>{this.a=true;}>; let x:S={1}; x.set();`, "", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := parser.New(lexer.New(&tc.input))
+			program := p.ParseProgram()
+			if len(p.Errors()) != 0 {
+				t.Fatalf("parse: %+v", p.Errors())
+			}
+			c := compiler.New()
+			if err, stopped := c.Compile(program); err != nil || stopped {
+				t.Fatalf("compile: %+v stopped=%v", err, stopped)
+			}
+			machine := NewDefault(c.Bytecode())
+			err := machine.Run()
+			if (err != nil) != tc.runtimeError {
+				t.Fatalf("runtime error=%+v expected error=%v", err, tc.runtimeError)
+			}
+			if tc.runtimeError {
+				return
+			}
+			got := machine.LastPoppedStackElem()
+			if got == nil || got.Inspect() != tc.want {
+				t.Fatalf("got=%v want=%q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestThisBytecodeRoundTrip(t *testing.T) {
+	serializer.RegisterTypes()
+	input := `type S struct<mut a:i64,get?=()=>{this.a;}>; let x:S={1}; x.a=7; x.get();`
+	p := parser.New(lexer.New(&input))
+	program := p.ParseProgram()
+	if len(p.Errors()) != 0 {
+		t.Fatal(p.Errors())
+	}
+	c := compiler.New()
+	if err, stopped := c.Compile(program); err != nil || stopped {
+		t.Fatal(err, stopped)
+	}
+	data, err := c.Bytecode().GobEncode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restored bytecode.Bytecode
+	if err := restored.GobDecode(data); err != nil {
+		t.Fatal(err)
+	}
+	m := NewDefault(&restored)
+	if err := m.Run(); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.LastPoppedStackElem(); got == nil || got.Inspect() != "7" {
+		t.Fatal(got)
+	}
+}
+
+func TestMalformedThisLayout(t *testing.T) {
+	cases := []struct {
+		name      string
+		receivers map[int]int
+	}{
+		{"negative field", map[int]int{-1: 0}},
+		{"missing field", map[int]int{1: 0}},
+		{"not a closure", map[int]int{0: 0}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			schema := types.TSharkStruct{Fields: []types.TSharkStructField{{Name: "a", TypeName: "i64", Identity: "i64", Optional: true}}}
+			layout := object.NewStructLayout(schema, []int{0}, tc.receivers)
+			ins := append(code.Make(code.OpConstant, 0), code.Make(code.OpStruct, 1, 1)...)
+			m := NewDefault(&bytecode.Bytecode{Instructions: ins, Constants: []object.Object{&object.Int64{Value: 1}, layout}})
+			if err := m.Run(); err == nil {
+				t.Fatal("invalid receiver layout accepted")
+			}
+		})
+	}
+}
+
+func TestNativeStructLayoutExecution(t *testing.T) {
+	serializer.RegisterTypes()
+	cases := []struct {
+		name, input, want string
+		runtimeError      bool
+	}{
+		{"empty", `type S struct<>; let x:S={}; typeof(x);`, "struct<>", false},
+		{"named permutations", `type S struct<a:i64,b:i64>; let x:S={a:1,b:2}; let y:S={b:3,a:4}; x.a*1000+x.b*100+y.a*10+y.b;`, "1243", false},
+		{"default and mutation", `type S struct<mut a:i64,b:i64?=7>; let x:S={1}; x.a=3; x.a+x.b;`, "10", false},
+		{"nested types", `type A struct<mut a:i64>; type B struct<inner:A>; let x:B={inner:{1}}; x.inner.a=2; x.inner.a;`, "2", false},
+		{"receiver binding", `type S struct<mut a:i64,get?=()=>{this.a;}>; let x:S={1}; let y:S={2}; x.a=9; x.get()*10+y.get();`, "92", false},
+		{"receiver override", `type S struct<a:i64,get?=()=>{this.a;}>; let x:S={1}; let y:S={2,()=>{9;}}; x.get()*10+y.get();`, "19", false},
+		{"different nested receiver slots", `let f=(offset:i64)=>{type S struct<a:i64,get?=()=>{offset+this.a;}>; let x:S={2}; x.get();}; f(5);`, "7", false},
+		{"typeof", `type S struct<mut a:i64,b:i64?=7>; let x:S={1}; typeof(x);`, "struct<a:i64,b:i64?>", false},
+		{"dynamic type guard", `type S struct<mut a,set?=()=>{this.a=true;}>; let x:S={1}; x.set();`, "", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := parser.New(lexer.New(&tc.input))
+			program := p.ParseProgram()
+			if len(p.Errors()) != 0 {
+				t.Fatal(p.Errors())
+			}
+			c := compiler.New()
+			if err, stopped := c.Compile(program); err != nil || stopped {
+				t.Fatal(err, stopped)
+			}
+			original := c.Bytecode()
+			data, err := original.GobEncode()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var restored bytecode.Bytecode
+			if err := restored.GobDecode(data); err != nil {
+				t.Fatal(err)
+			}
+			count := 0
+			if len(original.Constants) != len(restored.Constants) {
+				t.Fatal("constant count changed")
+			}
+			for i, constant := range original.Constants {
+				if layout, ok := constant.(*object.StructLayout); ok {
+					count++
+					decoded, ok := restored.Constants[i].(*object.StructLayout)
+					if !ok || !reflect.DeepEqual(layout, decoded) {
+						t.Fatalf("layout %d changed: %#v", i, restored.Constants[i])
+					}
+				}
+			}
+			if count == 0 {
+				t.Fatal("compiler emitted no native layout constants")
+			}
+			for _, bc := range []*bytecode.Bytecode{original, &restored} {
+				m := NewDefault(bc)
+				err := m.Run()
+				if (err != nil) != tc.runtimeError {
+					t.Fatalf("runtime error=%v wantError=%v", err, tc.runtimeError)
+				}
+				if tc.runtimeError {
+					continue
+				}
+				if got := m.LastPoppedStackElem(); got == nil || got.Inspect() != tc.want {
+					t.Fatalf("got %v want %q", got, tc.want)
+				}
+			}
+		})
+	}
+}
+
+func TestInvalidNativeStructLayouts(t *testing.T) {
+	field := types.TSharkStructField{Name: "a", TypeName: "i64", Identity: "i64"}
+	cases := []struct {
+		name   string
+		fields []types.TSharkStructField
+		order  []int
+		values int
+		legacy bool
+	}{
+		{"old JSON", nil, nil, 0, true},
+		{"field count", []types.TSharkStructField{field}, nil, 0, false},
+		{"order count", []types.TSharkStructField{field}, nil, 1, false},
+		{"negative order", []types.TSharkStructField{field}, []int{-1}, 1, false},
+		{"out of bounds order", []types.TSharkStructField{field}, []int{1}, 1, false},
+		{"duplicate field names", []types.TSharkStructField{field, field}, []int{0, 1}, 2, false},
+		{"duplicate slots", []types.TSharkStructField{field, {Name: "b", TypeName: "i64", Identity: "i64"}}, []int{0, 0}, 2, false},
+		{"empty name", []types.TSharkStructField{{TypeName: "i64", Identity: "i64"}}, []int{0}, 1, false},
+		{"empty type", []types.TSharkStructField{{Name: "a", Identity: "i64"}}, []int{0}, 1, false},
+		{"empty identity", []types.TSharkStructField{{Name: "a", TypeName: "i64"}}, []int{0}, 1, false},
+		{"wrong value type", []types.TSharkStructField{{Name: "a", TypeName: "bool", Identity: "bool"}}, []int{0}, 1, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var layout object.Object = object.NewStructLayout(types.TSharkStruct{Fields: tc.fields}, tc.order, nil)
+			if tc.legacy {
+				layout = &object.String{Value: `{"Schema":{"Fields":[]},"Order":[]}`}
+			}
+			ins := code.Instructions{}
+			for i := 0; i < tc.values; i++ {
+				ins = append(ins, code.Make(code.OpConstant, 0)...)
+			}
+			ins = append(ins, code.Make(code.OpStruct, tc.values, 1)...)
+			m := NewDefault(&bytecode.Bytecode{Instructions: ins, Constants: []object.Object{&object.Int64{Value: 1}, layout}})
+			if err := m.Run(); err == nil {
+				t.Fatal("invalid layout accepted")
 			}
 		})
 	}

@@ -82,6 +82,9 @@ const (
 	T_HASHMAP   = "HASHMAP"
 	T_FUNCTION  = "FUNCTION"
 	TYPE        = "TYPE"
+	STRUCT      = "STRUCT"
+	THIS        = "THIS"
+	DOT         = "."
 )
 
 // List of reserved Shark keywords.
@@ -105,6 +108,8 @@ var keywords = map[string]Type{
 	"hashmap": T_HASHMAP,
 	"func":    T_FUNCTION,
 	"type":    TYPE,
+	"struct":  STRUCT,
+	"this":    THIS,
 }
 
 // Checks if an identifier is a reserved Shark keyword. If it is, it returns the token type.
