@@ -61,6 +61,7 @@ func TestStructLayoutSerialization(t *testing.T) {
 		display   string
 	}{
 		{"empty", nil, nil, nil, "struct<> order=[]"},
+		{"optional scalar", []types.TSharkStructField{{Name: "value", TypeName: "i64", Identity: "i64", Optional: true}}, []int{0}, nil, "struct<value:i64?> order=[0]"},
 		{"typed field", []types.TSharkStructField{field}, []int{0}, nil, "struct<mut a:i64> order=[0]"},
 		{"optional receiver", []types.TSharkStructField{field, method}, []int{1, 0}, map[int]int{1: 0}, "struct<mut a:i64,greet:func<()->any>?> order=[1 0] receivers=map[1:0]"},
 		{"nested identity", []types.TSharkStructField{nested}, []int{0}, nil, "struct<nested:struct<mut x:i64>> order=[0]"},
@@ -112,7 +113,7 @@ func TestStructLayoutSerialization(t *testing.T) {
 				if n, ok := decoded.Constants[2].(*object.Int64); !ok || n.Value != 42 {
 					t.Fatal("integer changed")
 				}
-				if !strings.Contains(decoded.ToString(), "| 0001 struct-layout: "+tc.display+"\n") {
+				if !strings.HasSuffix(decoded.ToString(), "\n@constants:\n| 0000 string: \"ordinary string\"\n| 0001 struct: "+tc.display+"\n| 0002 i64: 42\n") {
 					t.Fatal(decoded.ToString())
 				}
 			}
