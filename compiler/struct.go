@@ -97,6 +97,20 @@ func (c *Compiler) knownStructFieldType(t types.ISharkType) bool {
 	return true
 }
 
+func (c *Compiler) CompileForMember(node ast.Node, pos token.Position) (Symbol, bool) {
+	c.memberPosition = &pos
+	defer func() { c.memberPosition = nil }()
+	c.memberSymbol = Symbol{}
+	_, _ = c.Compile(node)
+	return c.memberSymbol, c.memberSymbol.ObjType != nil
+}
+
+func (c *Compiler) recordMember(pos token.Position, f types.TSharkStructField) {
+	if c.memberPosition != nil && *c.memberPosition == pos {
+		c.memberSymbol = Symbol{Name: f.Name, Scope: MemberScope, Mutable: f.Mutable, ObjType: f.Type, Pos: f.SourcePosition()}
+	}
+}
+
 func (c *Compiler) compileStructDefinition(node *ast.StructDefinition) (*exception.SharkError, bool) {
 	if _, ok := c.lookupStruct(node.Name); ok {
 		return structError(node.TokenPos(), "Duplicate struct type: "+node.Name), false
@@ -120,6 +134,15 @@ func (c *Compiler) compileStructDefinition(node *ast.StructDefinition) (*excepti
 		}
 		f := types.TSharkStructField{Name: field.Name, Mutable: field.Mutable, Optional: field.Optional || (field.Default != nil && !field.Mutable), Infer: typ == nil}
 		f.SetType(typ)
+		if c.memberPosition != nil {
+			f.SetSourcePosition(field.Token.Pos)
+			c.recordMember(field.Token.Pos, f)
+			if *c.memberPosition == field.Token.Pos {
+				saved := c.upToPos
+				c.upToPos = nil
+				defer func() { c.upToPos = saved }()
+			}
+		}
 		def.Schema.Fields = append(def.Schema.Fields, f)
 	}
 	order := make([]int, 0, len(node.Fields))
@@ -217,6 +240,7 @@ func (c *Compiler) compileStructDefinition(node *ast.StructDefinition) (*excepti
 		}
 		f.Infer = typ == nil
 		f.SetType(typ)
+		c.recordMember(field.Token.Pos, *f)
 	}
 	if c.symbolTable.structs == nil {
 		c.symbolTable.structs = make(map[string]structDefinition)
@@ -365,6 +389,7 @@ func (c *Compiler) compileStructMember(member *ast.MemberExpression, value ast.E
 		if f.Type != nil {
 			fieldType = f.Type
 		}
+		c.recordMember(member.Field.Pos, f)
 		if value != nil && !f.Mutable {
 			return newSharkError(exception.SharkErrorImmutableValue, f.Name, "Declare the field with mut to allow assignment", exception.NewSharkErrorCause("Cannot reassign immutable struct field", member.Field.Pos)), false
 		}

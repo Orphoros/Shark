@@ -169,3 +169,89 @@ func TestThisDiagnostics(t *testing.T) {
 		})
 	}
 }
+
+func TestStructMemberHover(t *testing.T) {
+	tests := []struct {
+		name, input, signature, doc string
+	}{
+		{"reported_field", "type Person struct<\n // Years of age\n mut age:i64\n>;\nlet p:Person={26};\np.@age;", "mut age : i64", "Years of age"},
+		{"reported_method", "type Person struct<name:string,\n // Greeting method\n greet = ():string => { this.name; }\n>;\nlet p:Person={\"Peter\"};\np.@greet();", "greet : func<()->string>", "Greeting method"},
+		{"inferred_field", `type S struct<value>; let x:S={42}; x.@value;`, "value : i64", ""},
+		{"implicit_default", `type S struct<value = 1.25>; let x:S={}; x.@value;`, "value : double", ""},
+		{"explicit_default", `type S struct<value:i64?=42>; let x:S={}; x.@value;`, "value : i64", ""},
+		{"optional_method_parameter", `type S struct<f = (n:i64=2):i64 => { n+1; }>; let x:S={}; x.@f();`, "f : func<(i64?)->i64>", ""},
+		{"function_valued_field", `type S struct<f:func<(i64)->i64>>; let x:S={ (n:i64):i64 => { n; } }; x.@f(1);`, "f : func<(i64)->i64>", ""},
+		{"member_not_global", `let value=true; type S struct<value:i64>; let x:S={1}; x.@value;`, "value : i64", ""},
+		{"two_receivers_same_line", `type A struct<v:i64>; type B struct<v:string>; let a:A={1}; let b:B={"b"}; a.v; b.@v;`, "v : string", ""},
+		{"same_name_first_receiver", `type A struct<v:i64>; type B struct<v:string>; let a:A={1}; let b:B={"b"}; a.@v; b.v;`, "v : i64", ""},
+		{"nested_receiver", "type A struct<\n // Inner value\n v:i64\n>; type B struct<a:A>; let b:B={a:{v:1}}; b.a.@v;", "v : i64", "Inner value"},
+		{"indexed_receiver", `type S struct<v:i64>; let x:S={1}; let xs=[x]; xs[0].@v;`, "v : i64", ""},
+		{"call_receiver", `type S struct<v:i64>; let make=():S=>{S({1});}; make().@v;`, "v : i64", ""},
+		{"local_receiver", "type S struct<v:i64>;\nlet f=()=>{\n let x:S={1};\n x.@v;\n};", "v : i64", ""},
+		{"this_receiver", "type S struct<\n // Counter\n mut v:i64,\n f = ():i64 => {\n this.@v;\n },\n later=2\n>;", "mut v : i64", "Counter"},
+		{"assignment", `type S struct<mut v:i64>; let x:S={1}; x.@v=2;`, "mut v : i64", ""},
+		{"invalid_assignment_still_has_type", `type S struct<v:i64>; let x:S={1}; x.@v=2;`, "v : i64", ""},
+		{"field_declaration", "type S struct<\n // Count\n mut @v:i64\n>;", "mut v : i64", "Count"},
+		{"method_declaration", "type S struct<\n /* Adds one */\n @f = (n:i64=2):i64 => {\n n+1;\n }\n>;", "f : func<(i64?)->i64>", "Adds one"},
+		{"block_documentation", "type S struct<\n /* First\n * Second\n */\n v:i64\n>; let x:S={1}; x.@v;", "v : i64", "First\nSecond"},
+		{"detached_documentation", "type S struct<\n // Detached\n\n v:i64\n>; let x:S={1}; x.@v;", "v : i64", ""},
+		{"trailing_documentation", "type S struct<a:i64, // belongs to a\n v:i64\n>; let x:S={1,2}; x.@v;", "v : i64", ""},
+		{"crlf_documentation", "type S struct<\r\n // Count\r\n mut v:i64\r\n>;\r\nlet x:S={1};\r\nx.@v;", "mut v : i64", "Count"},
+		{"utf16_position", `type S struct<v:i64>; let x:S={1}; "😀"; x.@v;`, "v : i64", ""},
+		{"unknown_member", `type S struct<v:i64>; let x:S={1}; x.@missing;`, "", ""},
+		{"unknown_member_not_global", `let missing=1; type S struct<v:i64>; let x:S={1}; x.@missing;`, "", ""},
+		{"nonstruct_not_global", `let v=1; let x=2; x.@v;`, "", ""},
+		{"unknown_receiver_not_global", `let v=1; missing.@v;`, "", ""},
+		{"dynamic_receiver_not_global", `let v=1; let f=(x:any)=>{x.@v;};`, "", ""},
+		{"unknown_this_member", `let v=1; type S struct<a:i64,f=()=>{this.@v;}>;`, "", ""},
+		{"dot_not_member", `type S struct<v:i64>; let x:S={1}; x@.v;`, "", ""},
+		{"comment_not_member", "type S struct<v:i64>; let x:S={1}; // x.@v\nx.v;", "", ""},
+		{"string_not_member", `type S struct<v:i64>; let x:S={1}; "x.@v";`, "", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			before, after, ok := strings.Cut(tt.input, "@")
+			if !ok || strings.Contains(after, "@") {
+				t.Fatal("expected exactly one cursor marker")
+			}
+			lines := sourceLines(before)
+			var col uint32
+			for _, r := range lines[len(lines)-1] {
+				col++
+				if r > 0xffff {
+					col++
+				}
+			}
+			content := before + after
+			if tt.name == "reported_field" || tt.name == "reported_method" {
+				if diagnostics := sourceDiagnostics(content); len(diagnostics) != 0 {
+					t.Fatalf("reproduction must be valid Shark: %+v", diagnostics)
+				}
+			}
+			got, err := hoverForSource(content, protocol.Position{Line: uint32(len(lines) - 1), Character: col})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tt.signature == "" {
+				if got != nil {
+					t.Fatalf("unexpected hover: %+v", got.Contents)
+				}
+				return
+			}
+			if got == nil {
+				t.Fatal("missing member hover")
+			}
+			markup, ok := got.Contents.(*protocol.MarkupContent)
+			if !ok || markup.Kind != protocol.MarkupKindMarkdown {
+				t.Fatalf("unexpected hover markup: %+v", got.Contents)
+			}
+			want := "**Shark Struct Member**\n```shark\n" + tt.signature + "\n```"
+			if tt.doc != "" {
+				want += "\n\n" + tt.doc
+			}
+			if markup.Value != want {
+				t.Fatalf("hover: got %q want %q", markup.Value, want)
+			}
+		})
+	}
+}

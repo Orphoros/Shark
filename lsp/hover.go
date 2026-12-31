@@ -25,6 +25,12 @@ func hoverForSource(content string, position protocol.Position) (*protocol.Hover
 	var value string
 
 	switch sym.Scope {
+	case compiler.MemberScope:
+		value = "**Shark Struct Member**\n```shark\n"
+		if sym.Mutable {
+			value += "mut "
+		}
+		value += sym.Name + " : " + types.SharkDisplayType(sym.ObjType) + "\n```"
 	case compiler.BuiltinScope:
 		value = "**Shark Function (_builtin_)**\n```shark\n" + sym.Name + "(...args)"
 		value += " : " + types.SharkDisplayType(sym.ObjType)
@@ -55,7 +61,13 @@ func hoverForSource(content string, position protocol.Position) (*protocol.Hover
 		value += sym.Name + " : " + types.SharkDisplayType(sym.ObjType) + "\n```"
 	}
 
-	if doc := documentationFor(content, sym.Pos); doc != "" {
+	var doc string
+	if sym.Scope == compiler.MemberScope {
+		doc = memberDocumentationFor(content, sym.Pos)
+	} else {
+		doc = documentationFor(content, sym.Pos)
+	}
+	if doc != "" {
 		value += "\n\n" + doc
 	}
 

@@ -145,8 +145,8 @@ func sourceDiagnostics(content string) (result []protocol.Diagnostic) {
 
 func symbolAtSource(content string, position protocol.Position) (compiler.Symbol, bool) {
 	l := lexer.New(&content)
-	var ident token.Token
-	for t := l.NextToken(); t.Type != token.EOF; t = l.NextToken() {
+	var ident, previous token.Token
+	for t := l.NextToken(); t.Type != token.EOF; previous, t = t, l.NextToken() {
 		if t.Type != token.IDENT {
 			continue
 		}
@@ -164,7 +164,13 @@ func symbolAtSource(content string, position protocol.Position) (compiler.Symbol
 	if len(p.Errors()) != 0 {
 		return compiler.Symbol{}, false
 	}
+	member := previous.Type == token.DOT
 	c := compiler.New(ident.Pos)
-	_, _ = c.Compile(program)
+	if member {
+		c = compiler.New()
+	}
+	if sym, ok := c.CompileForMember(program, ident.Pos); ok || member {
+		return sym, ok
+	}
 	return c.GetSymbolTable().FindIdent(ident.Literal)
 }

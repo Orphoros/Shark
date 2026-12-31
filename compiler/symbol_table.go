@@ -15,6 +15,7 @@ const (
 	BuiltinScope  SymbolScope = "BUILTIN"
 	FreeScope     SymbolScope = "FREE"
 	FunctionScope SymbolScope = "FUNCTION"
+	MemberScope   SymbolScope = "MEMBER"
 )
 
 type Symbol struct {

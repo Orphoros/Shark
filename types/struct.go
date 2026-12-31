@@ -1,15 +1,27 @@
 package types
 
-import "strings"
+import (
+	"shark/token"
+	"strings"
+)
 
 type TSharkStructField struct {
-	Name     string
-	Type     ISharkType
-	TypeName string
-	Identity string
-	Mutable  bool
-	Optional bool
-	Infer    bool
+	Name           string
+	Type           ISharkType
+	TypeName       string
+	Identity       string
+	Mutable        bool
+	Optional       bool
+	Infer          bool
+	sourcePosition *token.Position
+}
+
+func (f *TSharkStructField) SetSourcePosition(pos token.Position) {
+	f.sourcePosition = &pos
+}
+
+func (f TSharkStructField) SourcePosition() *token.Position {
+	return f.sourcePosition
 }
 
 func (f *TSharkStructField) SetType(t ISharkType) {

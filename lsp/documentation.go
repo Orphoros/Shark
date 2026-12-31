@@ -116,6 +116,25 @@ func documentationFor(content string, pos *token.Position) string {
 	return documentationAbove(content, declarationLine)
 }
 
+func memberDocumentationFor(content string, pos *token.Position) string {
+	if pos == nil {
+		return ""
+	}
+	lines := sourceLines(content)
+	if pos.Line <= 1 || pos.Line > len(lines) {
+		return ""
+	}
+	runes := []rune(lines[pos.Line-1])
+	if pos.ColFrom < 1 || pos.ColFrom > len(runes)+1 {
+		return ""
+	}
+	prefix := strings.TrimSpace(string(runes[:pos.ColFrom-1]))
+	if prefix != "" && prefix != "mut" {
+		return ""
+	}
+	return documentationAbove(strings.Join(lines, "\n"), pos.Line)
+}
+
 func documentationAbove(content string, declarationLine int) string {
 	lines := strings.Split(content, "\n")
 	if declarationLine <= 1 || declarationLine > len(lines) {

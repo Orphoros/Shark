@@ -17,6 +17,8 @@ type Compiler struct {
 	lastCompiledType types.ISharkType
 	symbolTable      *SymbolTable
 	upToPos          *token.Position
+	memberPosition   *token.Position
+	memberSymbol     Symbol
 	scopes           []CompilationScope
 	constants        []object.Object
 	scopeIndex       int
